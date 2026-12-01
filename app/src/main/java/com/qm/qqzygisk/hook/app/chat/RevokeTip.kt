@@ -89,6 +89,7 @@ internal object RevokeTip {
         operatorUid: String,
         fingerprint: String,
         messageSeqs: List<Long>,
+        onlyIfLocalPresent: Boolean = false,
     ) {
         val peers = peerCandidates.filter { isUsablePeer(chatType, it) }.distinct()
         if (peers.isEmpty()) {
@@ -128,21 +129,27 @@ internal object RevokeTip {
                         Operator(uid, uin, NtMsgAccess.groupMemberDisplayName(peer, uin) ?: uin)
                     }
                 val resolved = processCandidate(
-                    pending,
-                    { sameAccount(resolvedAccount) },
-                    { seq -> RevokeMessageLookup.lookup(resolvedAccount, chatType, peer, seq) },
-                    { key, seq, status ->
+                    pending = pending,
+                    sameAccount = { sameAccount(resolvedAccount) },
+                    lookup = { seq -> RevokeMessageLookup.lookup(resolvedAccount, chatType, peer, seq) },
+                    insert = { key, seq, status ->
                         val json = grayTipJson(chatType, operator, seq, status)
                         runCatching { addGrayTip(chatType, peer, json, status) }
                             .onFailure { Log.warn("anti-revoke gray tip failed peer=$peer key=$key", it) }
                             .getOrDefault(Outcome.FAILED)
                     },
-                    { seq -> record(resolvedAccount, chatType, peer, listOf(seq)) },
+                    mark = { seq -> record(resolvedAccount, chatType, peer, listOf(seq)) },
+                    alreadyRecorded = { seq ->
+                        RecalledMessages.contains(RecalledMessageKey(resolvedAccount, chatType, peer, seq))
+                    },
+                    onlyIfLocalPresent = onlyIfLocalPresent,
                 )
                 if (!sameAccount(resolvedAccount) || resolved) return@execute
             }
-            evictSeen(pending)
-            Log.warn("anti-revoke gray tip found no valid peer in $peers")
+            if (!onlyIfLocalPresent) {
+                evictSeen(pending)
+                Log.warn("anti-revoke gray tip found no valid peer in $peers")
+            }
         }
     }
 
@@ -207,12 +214,21 @@ internal object RevokeTip {
         lookup: (Long?) -> RevokeMessageLookup.Status,
         insert: (String, Long?, RevokeMessageLookup.Status) -> Outcome,
         mark: (Long) -> Unit,
+        alreadyRecorded: (Long) -> Boolean = { false },
+        onlyIfLocalPresent: Boolean = false,
     ): Boolean {
         var resolved = false
         for ((key, seq) in pending) {
             if (!sameAccount()) return resolved
+            if (seq != null && seq > 0 && alreadyRecorded(seq)) {
+                resolved = true
+                continue
+            }
             val status = lookup(seq)
             if (!sameAccount()) return resolved
+            if (onlyIfLocalPresent && status != RevokeMessageLookup.Status.PRESENT) {
+                continue
+            }
             val outcome = insert(key, seq, status)
             if (!sameAccount()) return resolved
             if (outcome != Outcome.FAILED) {

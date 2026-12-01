@@ -181,6 +181,227 @@ class RevokeSyncFlowTest {
         assertNull(RevokePushParser.unwrapWupBuffer(ByteArray(0)))
     }
 
+    @Test
+    fun `InfoSyncPush filters Group FirstView subtree 7-3-6 alongside C2C 8-4-8 and isolates corrupt subtrees`() {
+        val groupRecall = recall(other, 654321, 901)
+        val groupOwnRecall = recall(self, 654321, 902)
+        // 群撤回体省略 group_code 时应回退使用外层 GroupNode.3 的群号
+        val noGroupCodeInfo = cat(bytes(1, other.toByteArray()), bytes(3, number(1, 903)))
+        val groupRecallUsingContainerCode = cat(
+            bytes(2, cat(number(1, 732), number(2, 17))),
+            bytes(3, bytes(2, cat(ByteArray(7), number(1, 7), bytes(11, noGroupCodeInfo)))),
+        )
+        val normal = cat(bytes(2, cat(number(1, 82), number(2, 0))), bytes(3, bytes(2, "hi".toByteArray())))
+        fun groupNode(code: Long, vararg msgs: ByteArray) =
+            cat(number(3, code), *msgs.map { bytes(6, it) }.toTypedArray(), number(9, 1))
+        val groupSyncOriginal = bytes(
+            7,
+            cat(
+                bytes(1, number(1, 11)),
+                bytes(3, groupNode(654321, normal, groupRecall, groupOwnRecall, groupRecallUsingContainerCode)),
+                bytes(3, groupNode(999999, groupRecall)),
+            ),
+        )
+        val groupSyncExpected = bytes(
+            7,
+            cat(
+                bytes(1, number(1, 11)),
+                bytes(3, groupNode(654321, normal, groupOwnRecall)),
+                bytes(3, groupNode(999999, groupRecall)),
+            ),
+        )
+
+        val peerC2c = c2cRecall(fromUid = other, toUid = self, seq = 904, routingToUid = self)
+        val c2cSyncOriginal = bytes(8, bytes(4, cat(bytes(2, other.toByteArray()), bytes(8, normal), bytes(8, peerC2c))))
+        val c2cSyncExpected = bytes(8, bytes(4, cat(bytes(2, other.toByteArray()), bytes(8, normal))))
+
+        val combined = cat(number(1, 5), groupSyncOriginal, c2cSyncOriginal)
+        val expected = cat(number(1, 5), groupSyncExpected, c2cSyncExpected)
+        val filtered = RevokePushParser.filterInfoSync(combined, self)!!
+        assertArrayEquals(expected, filtered.payload)
+        assertEquals(3, filtered.recalls.size)
+        assertEquals(listOf(901L, 903L, 904L), filtered.recalls.flatMap { it.messageSeqs })
+        assertEquals("654321", filtered.recalls[1].peerCandidates.single())
+        assertNull(RevokePushParser.filterInfoSync(filtered.payload, self))
+
+        // 若 field 7 中第一个节点合法、第二个节点截断损坏，整个 field 7 必须回滚且不向 recalls 泄漏孤立提示
+        val partiallyCorruptField7 = bytes(
+            7,
+            cat(bytes(3, groupNode(654321, groupRecall)), byteArrayOf(0x1a, 0x7f)),
+        )
+        val isolated = RevokePushParser.filterInfoSync(cat(partiallyCorruptField7, c2cSyncOriginal), self)!!
+        assertArrayEquals(cat(partiallyCorruptField7, c2cSyncExpected), isolated.payload)
+        assertEquals(listOf(904L), isolated.recalls.flatMap { it.messageSeqs })
+    }
+
+    @Test
+    fun `GroupMsgPush and C2cMsgPush filter offline recalls including empty temp-chat peer_uid`() {
+        val groupRecall = recall(other, 333444, 111)
+        val normal = cat(bytes(2, cat(number(1, 82), number(2, 0))), bytes(3, bytes(2, "ok".toByteArray())))
+        val groupPush = bytes(3, cat(number(3, 333444), bytes(6, normal), bytes(6, groupRecall)))
+        val groupExpected = bytes(3, cat(number(3, 333444), bytes(6, normal)))
+        val filteredGroup = RevokePushParser.filterSyncBatch(RevokePushParser.CMD_GROUP_MSG_PUSH, groupPush, self)!!
+        assertArrayEquals(groupExpected, filteredGroup.payload)
+        assertEquals(listOf(111L), filteredGroup.recalls.single().messageSeqs)
+
+        val peerC2c = c2cRecall(fromUid = other, toUid = self, seq = 222, routingToUid = self)
+        val ownC2c = c2cRecall(fromUid = self, toUid = other, seq = 223, routingToUid = self)
+        // 标准 C2cMsgPush：peer_uid 在 field 4，msgs 在 field 7
+        val c2cPush = bytes(3, cat(bytes(2, "987654".toByteArray()), bytes(4, other.toByteArray()), bytes(7, normal), bytes(7, peerC2c), bytes(7, ownC2c)))
+        val c2cExpected = bytes(3, cat(bytes(2, "987654".toByteArray()), bytes(4, other.toByteArray()), bytes(7, normal), bytes(7, ownC2c)))
+        val filteredC2c = RevokePushParser.filterSyncBatch(RevokePushParser.CMD_C2C_MSG_PUSH, c2cPush, self)!!
+        assertArrayEquals(c2cExpected, filteredC2c.payload)
+        assertEquals(listOf(222L), filteredC2c.recalls.single().messageSeqs)
+
+        // 临时会话 peer_uid 为空字符串 "" 时不得阻断该节点的过滤
+        val tempC2cPush = bytes(3, cat(bytes(4, ByteArray(0)), bytes(7, normal), bytes(7, peerC2c)))
+        val tempC2cExpected = bytes(3, cat(bytes(4, ByteArray(0)), bytes(7, normal)))
+        val filteredTemp = RevokePushParser.filterSyncBatch(RevokePushParser.CMD_C2C_MSG_PUSH, tempC2cPush, self)!!
+        assertArrayEquals(tempC2cExpected, filteredTemp.payload)
+        assertEquals(listOf(222L), filteredTemp.recalls.single().messageSeqs)
+    }
+
+    @Test
+    fun `SSO sync and roam reply commands filter peer recalls on all verified container paths`() {
+        val normal = cat(bytes(2, cat(number(1, 166), number(2, 0))), bytes(3, bytes(2, "msg".toByteArray())))
+        val groupRecall = recall(other, 555666, 301)
+        val peerC2c = c2cRecall(fromUid = other, toUid = self, seq = 302, routingToUid = self)
+
+        // 1. SsoSyncPushNotifyMsg: 4 -> 8 (PeerMsgs.2 = peer_uid)
+        val syncNotify = bytes(4, cat(bytes(2, other.toByteArray()), bytes(8, normal), bytes(8, peerC2c)))
+        val syncNotifyExpected = bytes(4, cat(bytes(2, other.toByteArray()), bytes(8, normal)))
+        assertArrayEquals(
+            syncNotifyExpected,
+            RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_SYNC_PUSH_NOTIFY_MSG, syncNotify, self)!!.payload,
+        )
+
+        // 2. SsoGetGroupMsg: 3 -> 6 (GroupNode.3 = group_code)
+        val getGroupMsg = bytes(3, cat(number(3, 555666), bytes(6, normal), bytes(6, groupRecall)))
+        val getGroupMsgExpected = bytes(3, cat(number(3, 555666), bytes(6, normal)))
+        assertArrayEquals(
+            getGroupMsgExpected,
+            RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_GET_GROUP_MSG, getGroupMsg, self)!!.payload,
+        )
+
+        // 3. SsoGetGroupSysMsg: 6 (rsp.3 = group_code)
+        val getGroupSys = cat(number(3, 555666), bytes(6, normal), bytes(6, groupRecall))
+        val getGroupSysExpected = cat(number(3, 555666), bytes(6, normal))
+        assertArrayEquals(
+            getGroupSysExpected,
+            RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_GET_GROUP_SYS_MSG, getGroupSys, self)!!.payload,
+        )
+
+        // 4. SsoGetGroupMsgBySeqs: 4
+        val getGroupBySeqs = cat(number(1, 0), bytes(4, normal), bytes(4, groupRecall))
+        val getGroupBySeqsExpected = cat(number(1, 0), bytes(4, normal))
+        assertArrayEquals(
+            getGroupBySeqsExpected,
+            RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_GET_GROUP_MSG_BY_SEQS, getGroupBySeqs, self)!!.payload,
+        )
+
+        // 5. SsoGetC2cMsg: 7 (rsp.4 = peer_uid)
+        val getC2c = cat(bytes(4, other.toByteArray()), bytes(7, normal), bytes(7, peerC2c))
+        val getC2cExpected = cat(bytes(4, other.toByteArray()), bytes(7, normal))
+        assertArrayEquals(
+            getC2cExpected,
+            RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_GET_C2C_MSG, getC2c, self)!!.payload,
+        )
+
+        // 6. SsoGetRoamMsg: 7
+        val getRoam = cat(number(1, 0), bytes(7, normal), bytes(7, peerC2c), bytes(7, groupRecall))
+        val getRoamExpected = cat(number(1, 0), bytes(7, normal))
+        val roamFiltered = RevokePushParser.filterSyncBatch(RevokePushParser.CMD_SSO_GET_ROAM_MSG, getRoam, self)!!
+        assertArrayEquals(getRoamExpected, roamFiltered.payload)
+        assertEquals(listOf(302L, 301L), roamFiltered.recalls.flatMap { it.messageSeqs })
+    }
+
+    @Test
+    fun `recognizes C2C 528-139, strict Group 732-16, and bot or system group recalls without u_ operator`() {
+        // C2C 528/139
+        val c2c139Info = cat(bytes(1, other.toByteArray()), bytes(2, self.toByteArray()), number(20, 401))
+        val c2c139Msg = cat(
+            bytes(1, bytes(6, self.toByteArray())),
+            bytes(2, cat(number(1, 528), number(2, 139))),
+            bytes(3, bytes(2, bytes(1, c2c139Info))),
+        )
+        val parsed139 = RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, c2c139Msg), self)!!
+        assertEquals(RevokePushParser.Kind.C2C, parsed139.kind)
+        assertEquals(listOf(401L), parsed139.messageSeqs)
+
+        // Group 732/16（严格要求 7 字节头 + op_type=7 + field 11）
+        val recallBlock = cat(bytes(1, other.toByteArray()), bytes(3, number(1, 402)))
+        val valid732_16 = cat(
+            bytes(2, cat(number(1, 732), number(2, 16))),
+            bytes(3, bytes(2, cat(ByteArray(7), number(1, 7), number(4, 777888), bytes(11, recallBlock)))),
+        )
+        val parsed732_16 = RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, valid732_16), self)!!
+        assertEquals(RevokePushParser.Kind.GROUP, parsed732_16.kind)
+        assertEquals(listOf(402L), parsed732_16.messageSeqs)
+        assertEquals("777888", parsed732_16.peerCandidates.first())
+
+        // 732/16 缺 7 字节前缀、op_type != 7、或缺少 field 11 必须严格拒绝（避免误拦非撤回群系统通知）
+        val unwrapped732_16 = cat(
+            bytes(2, cat(number(1, 732), number(2, 16))),
+            bytes(3, bytes(2, cat(number(1, 7), number(4, 777888), bytes(11, recallBlock)))),
+        )
+        val wrongOp732_16 = cat(
+            bytes(2, cat(number(1, 732), number(2, 16))),
+            bytes(3, bytes(2, cat(ByteArray(7), number(1, 1), number(4, 777888), bytes(11, recallBlock)))),
+        )
+        val missingBlock732_16 = cat(
+            bytes(2, cat(number(1, 732), number(2, 16))),
+            bytes(3, bytes(2, cat(ByteArray(7), number(1, 7), number(4, 777888)))),
+        )
+        assertNull(RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, unwrapped732_16), self))
+        assertNull(RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, wrongOp732_16), self))
+        assertNull(RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, missingBlock732_16), self))
+
+        // 机器人/系统群撤回（operator 非 u_ 前缀或为空，但具备 op_type=7 + field 11 + 正向 msg_seq）
+        val botRecallBlock = cat(bytes(3, number(1, 403)))
+        val botGroupRecall = cat(
+            bytes(2, cat(number(1, 732), number(2, 17))),
+            bytes(3, bytes(2, cat(ByteArray(7), number(1, 7), number(4, 777888), bytes(11, botRecallBlock)))),
+        )
+        val parsedBot = RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, bytes(1, botGroupRecall), self)!!
+        assertEquals("", parsedBot.operatorUid)
+        assertEquals(listOf(403L), parsedBot.messageSeqs)
+        val botSync = bytes(7, bytes(3, cat(number(3, 777888), bytes(6, botGroupRecall))))
+        val filteredBotSync = RevokePushParser.filterInfoSync(botSync, self)!!
+        assertEquals(listOf(403L), filteredBotSync.recalls.single().messageSeqs)
+    }
+
+    @Test
+    fun `neutralizeMsgPushForAck preserves ACK envelope, prevents double inspect, and aligns online and offline fingerprints`() {
+        val groupRecallMsg = recall(other, 123456, 808)
+        val ackData = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+        val onlineWithAck = cat(
+            bytes(1, groupRecallMsg),
+            number(2, 99),
+            number(3, 1),
+            bytes(4, ackData),
+            number(5, 1),
+            bytes(7, byteArrayOf(0x0a, 0x01, 0x02)),
+        )
+        val online = RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, onlineWithAck, self)!!
+        val syncPacket = bytes(7, bytes(3, cat(number(3, 123456), bytes(6, groupRecallMsg))))
+        val offline = RevokePushParser.filterInfoSync(syncPacket, self)!!.recalls.single()
+        // 带外层 field 2/3/4/5/7 的在线 MsgPush 与离线同步必须产出完全相同的 canonical 指纹
+        assertEquals(online.fingerprint, offline.fingerprint)
+
+        // neutralizeMsgPushForAck 剥离 field 1/5/7，保留 field 2/3/4
+        val neutralized = RevokePushParser.neutralizeMsgPushForAck(onlineWithAck)!!
+        assertArrayEquals(cat(number(2, 99), number(3, 1), bytes(4, ackData)), neutralized)
+        // 剥离后再经过 onMsfPush inspect 必须返回 null，不会二次处理或发重复灰条
+        assertNull(RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, neutralized, self))
+
+        // need_ack == 0 或缺少 ack_data 时返回 null（由调用方直接丢弃）
+        val noAckFlag = cat(bytes(1, groupRecallMsg), number(3, 0), bytes(4, ackData))
+        val noAckData = cat(bytes(1, groupRecallMsg), number(3, 1))
+        assertNull(RevokePushParser.neutralizeMsgPushForAck(noAckFlag))
+        assertNull(RevokePushParser.neutralizeMsgPushForAck(noAckData))
+        assertNull(RevokePushParser.neutralizeMsgPushForAck(bytes(1, groupRecallMsg)))
+    }
+
     private fun c2cRecall(fromUid: String, toUid: String, seq: Long, routingToUid: String? = null): ByteArray {
         val info = cat(bytes(1, fromUid.toByteArray()), bytes(2, toUid.toByteArray()), number(20, seq))
         val routing = routingToUid?.let { bytes(1, bytes(6, it.toByteArray())) } ?: ByteArray(0)
