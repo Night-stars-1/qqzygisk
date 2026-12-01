@@ -24,6 +24,9 @@ internal object HookSettings {
     private var lastSyncedModified = -1L
 
     @Volatile
+    private var lastSyncedLength = -1L
+
+    @Volatile
     private var lastSyncCheckAt = 0L
 
     @Volatile
@@ -51,6 +54,7 @@ internal object HookSettings {
             File(File(appContext.dataDir, "shared_prefs"), "$PREFERENCES_NAME.xml")
         }.getOrNull()
         lastSyncedModified = preferencesFile?.takeIf { it.isFile }?.lastModified() ?: -1L
+        lastSyncedLength = preferencesFile?.takeIf { it.isFile }?.length() ?: -1L
         lastSyncCheckAt = System.currentTimeMillis()
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
             if (key != null) {
@@ -154,26 +158,30 @@ internal object HookSettings {
     }
 
     private fun markLocalWrite() {
-        val modified = preferencesFile?.takeIf { it.isFile }?.lastModified() ?: return
-        lastSyncedModified = modified
+        val file = preferencesFile?.takeIf { it.isFile } ?: return
+        lastSyncedModified = file.lastModified()
+        lastSyncedLength = file.length()
         lastSyncCheckAt = System.currentTimeMillis()
     }
 
     /**
      * 宿主多进程场景下（例如主进程切换开关，子进程已缓存旧值），`SharedPreferences` 不会跨进程触发
-     * 监听器。这里以 2 秒节流检查底层 XML 的 mtime，仅在文件确实被外部改写时刷新内存快照。
+     * 监听器。这里以 2 秒节流检查底层 XML 的 mtime 与文件长度，仅在文件确实被外部改写时刷新内存快照。
      */
     private fun syncExternalChangesIfNeeded() {
         val file = preferencesFile ?: return
         val now = System.currentTimeMillis()
         if (now - lastSyncCheckAt < EXTERNAL_SYNC_INTERVAL_MS) return
         lastSyncCheckAt = now
-        val modified = if (file.isFile) file.lastModified() else return
-        if (modified == lastSyncedModified) return
+        if (!file.isFile) return
+        val modified = file.lastModified()
+        val length = file.length()
+        if (modified == lastSyncedModified && length == lastSyncedLength) return
         synchronized(this) {
-            if (modified == lastSyncedModified) return
+            if (modified == lastSyncedModified && length == lastSyncedLength) return
             val parsed = runCatching { parsePrefsXml(file) }.getOrNull() ?: return
             lastSyncedModified = modified
+            lastSyncedLength = length
             parsed.booleans.forEach { (k, v) -> values[k] = v }
             parsed.strings.forEach { (k, v) -> stringValues[k] = v }
             parsed.ints.forEach { (k, v) -> intValues[k] = v }

@@ -24,15 +24,17 @@ import java.util.concurrent.Executors
  *
  * Layered interception with ART caller deoptimization:
  *  - `mqq.app.msghandle.MsgRespHandler.dispatchRespMsg`: upstream MSF response dispatch layer,
- *    before packets enter the NT JNI bridge. Filters peer C2C/group recalls from InfoSyncPush
- *    in-place via `FromServiceMsg.putWupBuffer` and drops single peer online recall pushes.
- *  - `IQQNTWrapperSession$CppProxy.onMsfPush`: NT JNI proxy fallback in case a push arrives
- *    without passing through `MsgRespHandler`.
+ *    before packets enter the NT JNI bridge. Filters peer C2C/group recalls from offline/roam
+ *    sync batches in-place via `FromServiceMsg.putWupBuffer`, neutralizes ACK-bearing online
+ *    recall pushes so `SsoPushAck` still completes without server re-delivery, and drops
+ *    non-ACK single peer online recall pushes.
+ *  - `IQQNTWrapperSession$CppProxy.onMsfPush` / `onSendSSOReply`: NT JNI proxy fallbacks for
+ *    both pushes and sync/roam SSO replies.
  *  - `MessageFacadeImpl.handleRevokedNotifyAndNotify`: legacy notify fallback.
  *
- * All known and DEX-discovered callers of `dispatchRespMsg` and `onMsfPush` (including
- * `IQQNTWrapperSession` interface call sites) are deoptimized via [HookDeoptimizer] so
- * background AOT (`speed-profile`) or JIT inlining cannot silently bypass the hooks.
+ * All known and DEX-discovered callers of `dispatchRespMsg`, `onMsfPush`, and `onSendSSOReply`
+ * (including `IQQNTWrapperSession` interface call sites) are deoptimized via [HookDeoptimizer]
+ * so background AOT (`speed-profile`) or JIT inlining cannot silently bypass the hooks.
  *
  * Nothing rewrites a MsgRecord or its elements. The "已撤回" hint is delivered as a separate
  * local gray tip and bubble outline instead.
@@ -71,6 +73,10 @@ object AntiRevokeHooker : BaseHooker() {
             DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernel/nativeinterface/IQQNTWrapperSession\$CppProxy;", "onMsfPush"),
             DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernelpublic/nativeinterface/IQQNTWrapperSession;", "onMsfPush"),
             DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernelpublic/nativeinterface/IQQNTWrapperSession\$CppProxy;", "onMsfPush"),
+            DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernel/nativeinterface/IQQNTWrapperSession;", "onSendSSOReply"),
+            DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernel/nativeinterface/IQQNTWrapperSession\$CppProxy;", "onSendSSOReply"),
+            DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernelpublic/nativeinterface/IQQNTWrapperSession;", "onSendSSOReply"),
+            DexCallerScanner.TargetMethod("Lcom/tencent/qqnt/kernelpublic/nativeinterface/IQQNTWrapperSession\$CppProxy;", "onSendSSOReply"),
         )
 
     override fun initOnce() {
@@ -96,6 +102,8 @@ object AntiRevokeHooker : BaseHooker() {
             .onFailure { Log.warn("MsgRespHandler anti-revoke hook failed", it) }
         runCatching { hookMsfPush() }
             .onFailure { Log.warn("onMsfPush anti-revoke hook failed", it) }
+        runCatching { hookSsoReply() }
+            .onFailure { Log.warn("onSendSSOReply anti-revoke hook failed", it) }
         runCatching { hookLocalRecall() }
             .onFailure { Log.warn("local recall hook failed", it) }
         runCatching { hookRevokeFacades() }
@@ -103,6 +111,12 @@ object AntiRevokeHooker : BaseHooker() {
     }
 
     private fun enabled(): Boolean = HookSettings.isEnabled(key, defaultEnabled)
+
+    private fun deoptimizeKnownDispatchers() {
+        NtMsgAccess.knownMsfDispatcherClasses.forEach { dispatcherName ->
+            NtMsgAccess.loadClass(dispatcherName)?.let { HookDeoptimizer.deoptimizeDeclaredExecutables(it) }
+        }
+    }
 
     private fun hookMsgRespHandler() {
         NtMsgAccess.msgRespHandlers.forEach { name ->
@@ -113,9 +127,7 @@ object AntiRevokeHooker : BaseHooker() {
             if (methods.isEmpty()) return@forEach
             // 先对分发类自身的非目标方法及已知调用方去优化，避免等待异步扫描前就被 AOT/JIT 内联绕过。
             HookDeoptimizer.deoptimizeDeclaredExecutables(type) { it.name == "dispatchRespMsg" }
-            NtMsgAccess.knownMsfDispatcherClasses.forEach { dispatcherName ->
-                NtMsgAccess.loadClass(dispatcherName)?.let { HookDeoptimizer.deoptimizeDeclaredExecutables(it) }
-            }
+            deoptimizeKnownDispatchers()
             methods.forEach { method ->
                 if (hookOnce(method) {
                         before { handleDispatchRespMsg(this) }
@@ -131,54 +143,59 @@ object AntiRevokeHooker : BaseHooker() {
         runCatching {
             if (!enabled()) return
             val pair = extractServiceMessages(call.args) ?: return
-            // 只拦截服务端主动下发的 push（toServiceMsg == null），不碰客户端请求回包。
-            if (pair.toServiceMsg != null) return
             val fromServiceMsg = pair.fromServiceMsg
             val cmd = NtMsgAccess.asString(NtMsgAccess.read(fromServiceMsg, "getServiceCmd", "serviceCmd")) ?: return
-            if (cmd != RevokePushParser.CMD_MSG_PUSH && cmd != RevokePushParser.CMD_INFO_SYNC_PUSH) return
+            val isPush = cmd in RevokePushParser.PUSH_COMMANDS
+            val isSsoReply = cmd in RevokePushParser.SSO_REPLY_COMMANDS
+            if (!isPush && !isSsoReply) return
+            // 推送命令仅拦截服务端主动下发的 push（toServiceMsg == null）；SSO 同步/漫游回包允许带 toServiceMsg。
+            if (isPush && pair.toServiceMsg != null) return
+            if (isSsoReply && NtMsgAccess.read(fromServiceMsg, "isSuccess") == false) return
             val rawWup = NtMsgAccess.read(fromServiceMsg, "getWupBuffer", "wupBuffer") as? ByteArray ?: return
             val proto = RevokePushParser.unwrapWupBuffer(rawWup) ?: return
             if (proto.isEmpty()) return
 
             val selfUid = NtMsgAccess.selfUid()
-            if (cmd == RevokePushParser.CMD_INFO_SYNC_PUSH) {
-                val filtered = RevokePushParser.filterInfoSync(proto, selfUid) ?: return
-                val updatedWup = RevokePushParser.rewrapWupBuffer(rawWup, filtered.payload)
-                if (!NtMsgAccess.invokeSingleArg(fromServiceMsg, "putWupBuffer", ByteArray::class.java, updatedWup)) {
-                    Log.warn("anti-revoke failed to write filtered InfoSyncPush back to FromServiceMsg")
+            if (cmd == RevokePushParser.CMD_MSG_PUSH) {
+                val push = RevokePushParser.inspect(cmd, proto, selfUid) ?: return
+                if (shouldPassOwnRecall(push, selfUid)) {
+                    Log.info("anti-revoke passing own recall ${push.kind} at MsgRespHandler")
                     return
                 }
-                dispatchTips(filtered.recalls)
-                Log.info("anti-revoke filtered ${filtered.recalls.size} offline recall(s) at MsgRespHandler")
+                dispatchTips(listOf(push))
+                val ackOnly = RevokePushParser.neutralizeMsgPushForAck(proto)
+                if (ackOnly != null) {
+                    val updatedWup = RevokePushParser.rewrapWupBuffer(rawWup, ackOnly)
+                    if (NtMsgAccess.invokeSingleArg(fromServiceMsg, "putWupBuffer", ByteArray::class.java, updatedWup)) {
+                        Log.info("anti-revoke neutralized ${push.kind} (ACK preserved) at MsgRespHandler peers=${push.peerCandidates}")
+                        return
+                    }
+                }
+                call.result = null
+                Log.info("anti-revoke blocked ${push.kind} at MsgRespHandler peers=${push.peerCandidates}")
                 return
             }
 
-            val push = RevokePushParser.inspect(cmd, proto, selfUid) ?: return
-            if (shouldPassOwnRecall(push, selfUid)) {
-                Log.info("anti-revoke passing own recall ${push.kind} at MsgRespHandler")
+            val filtered = RevokePushParser.filterSyncBatch(cmd, proto, selfUid) ?: return
+            val updatedWup = RevokePushParser.rewrapWupBuffer(rawWup, filtered.payload)
+            if (!NtMsgAccess.invokeSingleArg(fromServiceMsg, "putWupBuffer", ByteArray::class.java, updatedWup)) {
+                Log.warn("anti-revoke failed to write filtered $cmd back to FromServiceMsg")
                 return
             }
-            dispatchTips(listOf(push))
-            call.result = null
-            Log.info("anti-revoke blocked ${push.kind} at MsgRespHandler peers=${push.peerCandidates}")
+            dispatchTips(filtered.recalls, onlyIfLocalPresent = cmd in RevokePushParser.ROAM_PULL_COMMANDS)
+            Log.info("anti-revoke filtered ${filtered.recalls.size} recall(s) from $cmd at MsgRespHandler")
         }.onFailure { error ->
             Log.warn("anti-revoke MsgRespHandler callback error", error)
         }
     }
 
-    private data class ServiceMessagePair(
+    internal data class ServiceMessagePair(
         val toServiceMsg: Any?,
         val fromServiceMsg: Any,
     )
 
-    private fun extractServiceMessages(args: Array<Any?>): ServiceMessagePair? {
+    internal fun extractServiceMessages(args: Array<Any?>): ServiceMessagePair? {
         if (args.isEmpty()) return null
-        if (args.size == 1) {
-            val wrapper = args[0] ?: return null
-            val from = NtMsgAccess.read(wrapper, "fromServiceMsg", "getFromServiceMsg") ?: return null
-            val to = NtMsgAccess.read(wrapper, "toServiceMsg", "getToServiceMsg")
-            return ServiceMessagePair(to, from)
-        }
         var to: Any? = null
         var from: Any? = null
         for (arg in args) {
@@ -187,22 +204,42 @@ object AntiRevokeHooker : BaseHooker() {
             if (from == null && name.endsWith("FromServiceMsg")) from = arg
             else if (to == null && name.endsWith("ToServiceMsg")) to = arg
         }
-        return from?.let { ServiceMessagePair(to, it) }
+        if (from != null) return ServiceMessagePair(to, from)
+        // QQ 9.x `dispatchRespMsg(MobileQQ, MsfMessagePair, MsfRespHandleUtil, MsfServiceSdk)` 优先解包 MsfMessagePair。
+        for (arg in args) {
+            if (arg != null && arg.javaClass.name.endsWith("MsfMessagePair")) {
+                val wrappedFrom = NtMsgAccess.read(arg, "fromServiceMsg", "getFromServiceMsg")
+                if (wrappedFrom != null) {
+                    val wrappedTo = NtMsgAccess.read(arg, "toServiceMsg", "getToServiceMsg") ?: to
+                    return ServiceMessagePair(wrappedTo, wrappedFrom)
+                }
+            }
+        }
+        for (arg in args) {
+            if (arg == null) continue
+            val wrappedFrom = NtMsgAccess.read(arg, "fromServiceMsg", "getFromServiceMsg") ?: continue
+            val wrappedTo = NtMsgAccess.read(arg, "toServiceMsg", "getToServiceMsg") ?: to
+            return ServiceMessagePair(wrappedTo, wrappedFrom)
+        }
+        return null
     }
 
     private fun hookMsfPush() {
         NtMsgAccess.sessionProxies.forEach { name ->
             val type = NtMsgAccess.loadClass(name) ?: return@forEach
-            type.declaredMethods
-                .filter { it.name == "onMsfPush" && it.returnType == Void.TYPE && it.parameterCount in 2..3 }
-                .forEach { method ->
-                    if (hookOnce(method) {
-                            before { skipPeerRecallPush(this) }
-                        }
-                    ) {
-                        Log.info("anti-revoke hooked ${type.simpleName}.onMsfPush loader=${loaderTag(type)}")
+            val methods = type.declaredMethods.filter {
+                it.name == "onMsfPush" && it.returnType == Void.TYPE && it.parameterCount in 2..3
+            }
+            if (methods.isEmpty()) return@forEach
+            deoptimizeKnownDispatchers()
+            methods.forEach { method ->
+                if (hookOnce(method) {
+                        before { skipPeerRecallPush(this) }
                     }
+                ) {
+                    Log.info("anti-revoke hooked ${type.simpleName}.onMsfPush loader=${loaderTag(type)}")
                 }
+            }
         }
     }
 
@@ -210,38 +247,123 @@ object AntiRevokeHooker : BaseHooker() {
         runCatching {
             if (!enabled()) return
             val cmd = call.args.getOrNull(0) as? String ?: return
-            if (cmd != RevokePushParser.CMD_MSG_PUSH && cmd != RevokePushParser.CMD_INFO_SYNC_PUSH) return
+            if (cmd !in RevokePushParser.PUSH_COMMANDS) return
             val proto = call.args.getOrNull(1) as? ByteArray ?: return
+            if (proto.isEmpty()) return
             val selfUid = NtMsgAccess.selfUid()
-            if (cmd == RevokePushParser.CMD_INFO_SYNC_PUSH) {
-                val filtered = RevokePushParser.filterInfoSync(proto, selfUid) ?: return
-                // Keep the sync envelope and cursors flowing through the kernel. Only
-                // the confirmed peer recall messages inside this batch are removed.
-                call.args[1] = filtered.payload
-                dispatchTips(filtered.recalls)
-                Log.info("anti-revoke filtered ${filtered.recalls.size} offline recall(s) at onMsfPush, sync preserved")
+            if (cmd == RevokePushParser.CMD_MSG_PUSH) {
+                val push = RevokePushParser.inspect(cmd, proto, selfUid) ?: return
+                if (shouldPassOwnRecall(push, selfUid)) {
+                    Log.info("anti-revoke passing own recall ${push.kind} at onMsfPush")
+                    return
+                }
+                dispatchTips(listOf(push))
+                val ackOnly = RevokePushParser.neutralizeMsgPushForAck(proto)
+                if (ackOnly != null) {
+                    call.args[1] = ackOnly
+                    Log.info("anti-revoke neutralized ${push.kind} (ACK preserved) at onMsfPush peers=${push.peerCandidates}")
+                } else {
+                    call.result = null
+                    Log.info("anti-revoke blocked ${push.kind} at onMsfPush peers=${push.peerCandidates}")
+                }
                 return
             }
-            val push = RevokePushParser.inspect(cmd, proto, selfUid) ?: return
-            if (shouldPassOwnRecall(push, selfUid)) {
-                Log.info("anti-revoke passing own recall ${push.kind} at onMsfPush")
-                return
-            }
-            dispatchTips(listOf(push))
-            call.result = null
-            Log.info("anti-revoke blocked ${push.kind} at onMsfPush peers=${push.peerCandidates}")
+            val filtered = RevokePushParser.filterSyncBatch(cmd, proto, selfUid) ?: return
+            // Keep the sync envelope and cursors flowing through the kernel. Only
+            // the confirmed peer recall messages inside this batch are removed.
+            call.args[1] = filtered.payload
+            dispatchTips(filtered.recalls)
+            Log.info("anti-revoke filtered ${filtered.recalls.size} recall(s) from $cmd at onMsfPush")
         }.onFailure { error ->
             Log.warn("anti-revoke onMsfPush callback error", error)
         }
     }
 
-    private fun dispatchTips(recalls: List<RevokePushParser.RecallPush>) {
+    private fun hookSsoReply() {
+        NtMsgAccess.sessionProxies.forEach { name ->
+            val type = NtMsgAccess.loadClass(name) ?: return@forEach
+            val methods = type.declaredMethods.filter {
+                it.name == "onSendSSOReply" && it.returnType == Void.TYPE && it.parameterCount == 5
+            }
+            if (methods.isEmpty()) return@forEach
+            deoptimizeKnownDispatchers()
+            methods.forEach { method ->
+                if (hookOnce(method) {
+                        before { filterSsoReply(this) }
+                    }
+                ) {
+                    Log.info("anti-revoke hooked ${type.simpleName}.onSendSSOReply loader=${loaderTag(type)}")
+                }
+            }
+        }
+    }
+
+    private fun filterSsoReply(call: MethodCall) {
+        runCatching {
+            if (!enabled()) return
+            val cmd = call.args.getOrNull(1) as? String ?: return
+            if (cmd !in RevokePushParser.SSO_REPLY_COMMANDS) return
+            val rspInfo = call.args.getOrNull(4) ?: return
+            val pbBuffer = NtMsgAccess.read(rspInfo, "getPbBuffer", "pbBuffer") as? ByteArray ?: return
+            if (pbBuffer.isEmpty()) return
+            val selfUid = NtMsgAccess.selfUid()
+            val filtered = RevokePushParser.filterSyncBatch(cmd, pbBuffer, selfUid) ?: return
+            if (!replaceRspInfoBuffer(call, rspInfo, filtered.payload)) {
+                Log.warn("anti-revoke failed to update MsfRspInfo.pbBuffer for $cmd")
+                return
+            }
+            dispatchTips(filtered.recalls, onlyIfLocalPresent = cmd in RevokePushParser.ROAM_PULL_COMMANDS)
+            Log.info("anti-revoke filtered ${filtered.recalls.size} recall(s) from $cmd at onSendSSOReply")
+        }.onFailure { error ->
+            Log.warn("anti-revoke onSendSSOReply callback error", error)
+        }
+    }
+
+    private fun replaceRspInfoBuffer(
+        call: MethodCall,
+        rspInfo: Any,
+        newBuffer: ByteArray,
+    ): Boolean {
+        if (NtMsgAccess.writeField(rspInfo, "pbBuffer", newBuffer)) return true
+        val ctor = rspInfo.javaClass.declaredConstructors.firstOrNull { candidate ->
+            val params = candidate.parameterTypes
+            params.size == 6 &&
+                params[0] == Int::class.javaPrimitiveType &&
+                params[1] == Int::class.javaPrimitiveType &&
+                params[2] == Int::class.javaPrimitiveType &&
+                params[3] == String::class.java &&
+                params[4] == ByteArray::class.java
+        } ?: return false
+        ctor.isAccessible = true
+        val ssoRet = NtMsgAccess.asInt(NtMsgAccess.read(rspInfo, "getSsoRetCode", "ssoRetCode")) ?: 0
+        val trpcRet = NtMsgAccess.asInt(NtMsgAccess.read(rspInfo, "getTrpcRetCode", "trpcRetCode")) ?: 0
+        val trpcFunc = NtMsgAccess.asInt(NtMsgAccess.read(rspInfo, "getTrpcFuncCode", "trpcFuncCode")) ?: 0
+        val errMsg = NtMsgAccess.asString(NtMsgAccess.read(rspInfo, "getErrorMsg", "errorMsg"))
+        val transMap = NtMsgAccess.read(rspInfo, "getTransInfoMap", "transInfoMap")
+        val copy = runCatching { ctor.newInstance(ssoRet, trpcRet, trpcFunc, errMsg, newBuffer, transMap) }.getOrNull()
+            ?: return false
+        call.args[4] = copy
+        return true
+    }
+
+    private fun dispatchTips(
+        recalls: List<RevokePushParser.RecallPush>,
+        onlyIfLocalPresent: Boolean = false,
+    ) {
         // Read the account now, while the push is being handled: the tip worker may run
         // after an account switch, and a retained mark must belong to the account that
         // actually received this revoke.
         val accountUin = runCatching { NtMsgAccess.selfUin() }.getOrDefault("")
         recalls.forEach { push ->
-            RevokeTip.show(accountUin, push.chatType, push.peerCandidates, push.operatorUid, push.fingerprint, push.messageSeqs)
+            RevokeTip.show(
+                accountUin = accountUin,
+                chatType = push.chatType,
+                peerCandidates = push.peerCandidates,
+                operatorUid = push.operatorUid,
+                fingerprint = push.fingerprint,
+                messageSeqs = push.messageSeqs,
+                onlyIfLocalPresent = onlyIfLocalPresent,
+            )
         }
     }
 
@@ -258,7 +380,7 @@ object AntiRevokeHooker : BaseHooker() {
     ): Boolean {
         val effectiveSelf = RevokePushParser.resolveSelfUid(runtimeSelfUid, push.packetSelfUid)
         if (effectiveSelf.isNotEmpty()) {
-            return push.operatorUid == effectiveSelf
+            return push.operatorUid.isNotEmpty() && push.operatorUid == effectiveSelf
         }
         return isRecentLocalRecallForPeers(push.peerCandidates, nowMs)
     }

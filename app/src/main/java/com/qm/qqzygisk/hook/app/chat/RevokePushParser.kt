@@ -3,37 +3,85 @@ package com.qm.qqzygisk.hook.app.chat
 import java.io.ByteArrayOutputStream
 
 /**
- * Reads the NT MSF recall pushes by exact field number.
+ * Reads and filters QQ NT MSF recall pushes and offline/roam sync responses by exact field number.
  *
- * Field layout:
+ * Verified against QQ NT `libkernel.so`:
  *
- *   MsgPush          { Message message = 1 }
+ *   MsgPush          { Message message = 1, uint32 svr_flag = 2, uint32 need_ack = 3,
+ *                      bytes ack_data = 4, uint32 push_notify = 5, bytes msg_notify_item = 7 }
  *   Message          { RoutingHead routing_head = 1, ContentHead content_head = 2, MessageBody body = 3 }
  *   RoutingHead      { from_uin = 1, from_uid = 2, to_uin = 5, to_uid = 6, Group group = 8 }
  *   Group            { group_code = 1 }
  *   ContentHead      { type = 1, sub_type = 2 }
  *   MessageBody      { msg_content = 2 }
  *   C2CMsgRecall     { repeated MsgInfo msg_infos = 1
- *                        { from_uid = 1, to_uid = 2, msg_uid = 4, msg_seq = 20 } }
+ *                        { from_uid = 1, to_uid = 2, client_seq = 3, msg_uid = 4, msg_seq = 20 } }
  *   GroupMsgRecall   { op_type = 1, group_code = 4,
  *                      MsgRecallInfo msg_recall = 11 { operator_uid = 1,
  *                        repeated MsgInfo msg_infos = 3 { msg_seq = 1 } } }
  *
- * ContentHead 528/138 is a C2C recall, 732/17 a group recall. Group payloads normally carry
- * 7 leading bytes before GroupMsgRecall starts, and unwrapped payloads without the prefix
- * are accepted as a strict fallback.
+ * Recall `(type, sub_type)` pairs handled by NT `IsRecallMsgNotifyByMsgBody` / `msg_recall_mgr`:
+ *  - C2C recall:   `528/138` (`0x210/0x8a`) and `528/139` (`0x210/0x8b`)
+ *  - Group recall: `732/17`  (`0x2dc/0x11`) and `732/16`  (`0x2dc/0x10`, strictly requiring
+ *                  7-byte header + `op_type == 7` + `msg_recall` field 11)
  *
- * Only those msg_seq fields can locate the original message. msg_uid/client_seq and
+ * Offline push & sync/roam container paths verified from NT `MsgSyncWorker` / roam workers:
+ *  - `InfoSyncPush`:         Group `7 -> 3 -> 6` (`GroupNode.3 = group_code`),
+ *                            C2C   `8 -> 4 -> 8` (`C2CNode.2 = peer_uid`)
+ *  - `GroupMsgPush`:         `3 -> 6` (`GroupNode.3 = group_code`)
+ *  - `C2cMsgPush`:           `3 -> 7` (fallback `3 -> 8`, `C2CNode.4` / `2 = peer_uid`)
+ *  - `SsoSyncPushNotifyMsg`: `4 -> 8` (`PeerMsgs.2 = peer_uid`)
+ *  - `SsoGetGroupMsg`:       `3 -> 6` (`GroupNode.3 = group_code`)
+ *  - `SsoGetGroupSysMsg`:    `6` (`rsp.3 = group_code`)
+ *  - `SsoGetGroupMsgBySeqs`: `4`
+ *  - `SsoGetC2cMsg`:         `7` (`rsp.4 = peer_uid`)
+ *  - `SsoGetRoamMsg`:        `7`
+ *
+ * Only those `msg_seq` fields can locate the original message. `msg_uid`/`client_seq` and
  * the group packet's outer field 37 hold different numbers and are never used;
  * navigating with them opens the conversation at the wrong message.
- *
- * InfoSyncPush is filtered at the offline sync path (`8 -> 4 -> 8`) for both group (732/17)
- * and C2C (528/138) peer recalls without dropping the surrounding sync packet, cursors,
- * ordinary messages, or own recalls.
  */
 internal object RevokePushParser {
     const val CMD_MSG_PUSH = "trpc.msg.olpush.OlPushService.MsgPush"
     const val CMD_INFO_SYNC_PUSH = "trpc.msg.register_proxy.RegisterProxy.InfoSyncPush"
+    const val CMD_GROUP_MSG_PUSH = "trpc.msg.register_proxy.RegisterProxy.GroupMsgPush"
+    const val CMD_C2C_MSG_PUSH = "trpc.msg.register_proxy.RegisterProxy.C2cMsgPush"
+    const val CMD_SSO_SYNC_PUSH_NOTIFY_MSG = "trpc.msg.register_proxy.RegisterProxy.SsoSyncPushNotifyMsg"
+    const val CMD_SSO_GET_GROUP_MSG = "trpc.msg.register_proxy.RegisterProxy.SsoGetGroupMsg"
+    const val CMD_SSO_GET_GROUP_SYS_MSG = "trpc.msg.register_proxy.RegisterProxy.SsoGetGroupSysMsg"
+    const val CMD_SSO_GET_GROUP_MSG_BY_SEQS = "trpc.msg.register_proxy.RegisterProxy.SsoGetGroupMsgBySeqs"
+    const val CMD_SSO_GET_C2C_MSG = "trpc.msg.register_proxy.RegisterProxy.SsoGetC2cMsg"
+    const val CMD_SSO_GET_ROAM_MSG = "trpc.msg.register_proxy.RegisterProxy.SsoGetRoamMsg"
+
+    /** 服务端主动推送命令集合（同时经由 `MsgRespHandler` 与 `onMsfPush`）。 */
+    val PUSH_COMMANDS: Set<String> =
+        setOf(
+            CMD_MSG_PUSH,
+            CMD_INFO_SYNC_PUSH,
+            CMD_GROUP_MSG_PUSH,
+            CMD_C2C_MSG_PUSH,
+        )
+
+    /** 会携带离线/漫游撤回通知的 SSO 回包命令集合（经由 `MsgRespHandler` 与 `onSendSSOReply`）。 */
+    val SSO_REPLY_COMMANDS: Set<String> =
+        setOf(
+            CMD_SSO_SYNC_PUSH_NOTIFY_MSG,
+            CMD_SSO_GET_GROUP_MSG,
+            CMD_SSO_GET_GROUP_SYS_MSG,
+            CMD_SSO_GET_GROUP_MSG_BY_SEQS,
+            CMD_SSO_GET_C2C_MSG,
+            CMD_SSO_GET_ROAM_MSG,
+        )
+
+    /** 历史漫游拉取命令：拦截撤回以防覆盖本地已存消息，但仅当原消息确在本机存在时才插灰条，避免翻旧记录刷屏。 */
+    val ROAM_PULL_COMMANDS: Set<String> =
+        setOf(
+            CMD_SSO_GET_GROUP_MSG,
+            CMD_SSO_GET_GROUP_SYS_MSG,
+            CMD_SSO_GET_GROUP_MSG_BY_SEQS,
+            CMD_SSO_GET_C2C_MSG,
+            CMD_SSO_GET_ROAM_MSG,
+        )
 
     private const val GROUP_CONTENT_PREFIX = 7
     private const val GROUP_OP_TYPE_RECALL = 7L
@@ -78,70 +126,303 @@ internal object RevokePushParser {
         return declared == buf.size
     }
 
-    /** Removes positively identified peer recalls (both group and C2C) from offline sync. */
-    fun filterInfoSync(proto: ByteArray, selfUid: String): FilteredSync? {
+    /**
+     * 将需要回执（`need_ack(field 3) != 0` 且存在 `ack_data(field 4)`）的在线撤回 `MsgPush`
+     * 剥离消息体（field 1）、推送通知标记（field 5）与静默通知项（field 7），仅保留回执所需外层字段。
+     *
+     * 这样 NT 内核会正常向服务端发送 `OlPushService.SsoPushAck`（避免服务端因未收到 ACK 反复重推或在后续同步队列中重放），
+     * 并在进入消息处理时因 `msg == null` 直接安全返回，不执行任何撤回逻辑。
+     * 若原包无需 ACK 或无法严格解析，则返回 null（调用方直接丢弃该推送）。
+     */
+    fun neutralizeMsgPushForAck(proto: ByteArray): ByteArray? {
+        if (proto.isEmpty()) return null
+        return try {
+            var needAck = false
+            var hasAckData = false
+            var stripped = false
+            val out = ByteArrayOutputStream(proto.size)
+            scanWire(proto, 0, proto.size) { field ->
+                when {
+                    field.number == 1 && field.wire == 2 -> stripped = true
+                    field.number == 5 && field.wire == 0 -> stripped = true
+                    field.number == 7 && field.wire == 2 -> stripped = true
+                    else -> {
+                        if (field.number == 3 && field.wire == 0 && field.value != 0L) needAck = true
+                        if (field.number == 4 && field.wire == 2 && field.end > field.valueStart) hasAckData = true
+                        out.write(proto, field.start, field.end - field.start)
+                    }
+                }
+            }
+            if (needAck && hasAckData && stripped) out.toByteArray() else null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    /** Removes positively identified peer recalls (both group and C2C) from offline InfoSyncPush. */
+    fun filterInfoSync(proto: ByteArray, selfUid: String): FilteredSync? =
+        filterSyncBatch(CMD_INFO_SYNC_PUSH, proto, selfUid)
+
+    /**
+     * 按命令对应的精确 protobuf 容器路径过滤批量离线推送与漫游/同步回包中的对方撤回消息，
+     * 完整保留所有未改动的字段、游标、普通消息与自己的撤回。
+     */
+    fun filterSyncBatch(cmd: String, proto: ByteArray, selfUid: String): FilteredSync? {
         if (proto.isEmpty()) return null
         val recalls = ArrayList<RecallPush>()
         return try {
-            val payload = filterSyncContainer(proto, 0, proto.size, 0, selfUid, recalls) ?: return null
+            val payload =
+                when (cmd) {
+                    CMD_INFO_SYNC_PUSH -> filterInfoSyncRoot(proto, selfUid, recalls)
+                    CMD_GROUP_MSG_PUSH,
+                    CMD_SSO_GET_GROUP_MSG,
+                    -> filterRepeatedContainer(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        containerField = 3,
+                        nodeSpec = NodeSpec.GROUP_NODE,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_C2C_MSG_PUSH -> filterRepeatedContainer(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        containerField = 3,
+                        nodeSpec = NodeSpec.C2C_PUSH_NODE,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_SSO_SYNC_PUSH_NOTIFY_MSG -> filterRepeatedContainer(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        containerField = 4,
+                        nodeSpec = NodeSpec.C2C_SYNC_NODE,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_SSO_GET_GROUP_SYS_MSG -> filterLeafNode(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        spec = NodeSpec.GROUP_NODE,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_SSO_GET_GROUP_MSG_BY_SEQS -> filterLeafNode(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        spec = NodeSpec.GROUP_SEQS_RSP,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_SSO_GET_C2C_MSG -> filterLeafNode(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        spec = NodeSpec.C2C_ROAM_RSP,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    CMD_SSO_GET_ROAM_MSG -> filterLeafNode(
+                        buf = proto,
+                        start = 0,
+                        end = proto.size,
+                        spec = NodeSpec.GENERIC_ROAM_RSP,
+                        selfUid = selfUid,
+                        recalls = recalls,
+                    )
+
+                    else -> null
+                } ?: return null
             FilteredSync(payload, recalls)
         } catch (_: IllegalArgumentException) {
             null
         }
     }
 
-    // Established offline sync path: InfoSyncPush.8 -> sync_msg_recall.4 -> body.8.
-    // Unchanged fields are copied as original wire bytes, including noncanonical tags.
-    private fun filterSyncContainer(
+    /**
+     * `InfoSyncPush` 同时承载两条独立离线同步子树：
+     *  - `7 -> 3 -> 6`：`GroupFirstViewMsg -> repeated GroupNode -> repeated Msg`（`GroupNode.3 = group_code`）
+     *  - `8 -> 4 -> 8`：`C2CFirstViewMsg -> repeated C2CNode -> repeated Msg`（`C2CNode.2 = peer_uid` 或群号）
+     *
+     * 顶层严格校验外层 wire 完整性；任一子树若遇到非标准/不透明内容则仅跳过该子树并原样保留字节，不阻断另一子树。
+     */
+    private fun filterInfoSyncRoot(
+        buf: ByteArray,
+        selfUid: String,
+        recalls: MutableList<RecallPush>,
+    ): ByteArray? {
+        var output: ByteArrayOutputStream? = null
+        var copied = 0
+        scanWire(buf, 0, buf.size) { field ->
+            if (field.wire != 2) return@scanWire
+            val subtreeRecalls = ArrayList<RecallPush>()
+            val replacement =
+                when (field.number) {
+                    7 -> runCatching {
+                        filterRepeatedContainer(
+                            buf = buf,
+                            start = field.valueStart,
+                            end = field.end,
+                            containerField = 3,
+                            nodeSpec = NodeSpec.GROUP_NODE,
+                            selfUid = selfUid,
+                            recalls = subtreeRecalls,
+                        )
+                    }.getOrNull()
+
+                    8 -> runCatching {
+                        filterRepeatedContainer(
+                            buf = buf,
+                            start = field.valueStart,
+                            end = field.end,
+                            containerField = 4,
+                            nodeSpec = NodeSpec.C2C_SYNC_NODE,
+                            selfUid = selfUid,
+                            recalls = subtreeRecalls,
+                        )
+                    }.getOrNull()
+
+                    else -> null
+                }
+            if (replacement != null) {
+                recalls.addAll(subtreeRecalls)
+                val out = output ?: ByteArrayOutputStream().also { output = it }
+                out.write(buf, copied, field.start - copied)
+                out.write(buf, field.start, field.tagEnd - field.start)
+                writeWireLength(out, replacement.size)
+                out.write(replacement)
+                copied = field.end
+            }
+        }
+        return output?.also { it.write(buf, copied, buf.size - copied) }?.toByteArray()
+    }
+
+    private enum class NodeSpec(
+        val msgField: Int,
+        val fallbackMsgField: Int = -1,
+        val groupCodeVarintField: Int = -1,
+        val peerStringField: Int = -1,
+        val fallbackPeerStringField: Int = -1,
+    ) {
+        /** `GroupNode`: group_code = 3 (varint), repeated Msg = 6 */
+        GROUP_NODE(msgField = 6, groupCodeVarintField = 3),
+
+        /** `InfoSyncPush.8 -> 4` / `SsoSyncPushNotifyMsg.4`: peer = 2 (string), repeated Msg = 8 */
+        C2C_SYNC_NODE(msgField = 8, peerStringField = 2),
+
+        /** `C2cMsgPush.3`: peer_uid = 4 (fallback 2), repeated Msg = 7 (fallback 8) */
+        C2C_PUSH_NODE(msgField = 7, fallbackMsgField = 8, peerStringField = 4, fallbackPeerStringField = 2),
+
+        /** `SsoGetGroupMsgBySeqs`: repeated Msg = 4 */
+        GROUP_SEQS_RSP(msgField = 4),
+
+        /** `SsoGetC2cMsg`: peer_uid = 4 (string), repeated Msg = 7 */
+        C2C_ROAM_RSP(msgField = 7, peerStringField = 4),
+
+        /** `SsoGetRoamMsg`: repeated Msg = 7 */
+        GENERIC_ROAM_RSP(msgField = 7),
+    }
+
+    private fun filterRepeatedContainer(
         buf: ByteArray,
         start: Int,
         end: Int,
-        depth: Int,
+        containerField: Int,
+        nodeSpec: NodeSpec,
+        selfUid: String,
+        recalls: MutableList<RecallPush>,
+    ): ByteArray? {
+        var output: ByteArrayOutputStream? = null
+        var copied = start
+        scanWire(buf, start, end) { field ->
+            if (field.number == containerField && field.wire == 2) {
+                val replacement = filterLeafNode(buf, field.valueStart, field.end, nodeSpec, selfUid, recalls)
+                if (replacement != null) {
+                    val out = output ?: ByteArrayOutputStream().also { output = it }
+                    out.write(buf, copied, field.start - copied)
+                    out.write(buf, field.start, field.tagEnd - field.start)
+                    writeWireLength(out, replacement.size)
+                    out.write(replacement)
+                    copied = field.end
+                }
+            }
+        }
+        return output?.also { it.write(buf, copied, end - copied) }?.toByteArray()
+    }
+
+    private fun filterLeafNode(
+        buf: ByteArray,
+        start: Int,
+        end: Int,
+        spec: NodeSpec,
         selfUid: String,
         recalls: MutableList<RecallPush>,
     ): ByteArray? {
         var bodyPeerRaw: String? = null
         var bodyGroup: String? = null
         var bodyC2cPeer: String? = null
-        if (depth == 2) {
+        var primaryPeerSet = false
+
+        if (spec.groupCodeVarintField > 0 || spec.peerStringField > 0) {
             scanWire(buf, start, end) { field ->
-                if (field.number == 2 && field.wire == 2) {
+                if (spec.groupCodeVarintField > 0 && field.number == spec.groupCodeVarintField && field.wire == 0) {
+                    val code = field.value
+                    if (code > 0L) {
+                        bodyGroup = code.toString()
+                    }
+                }
+                val isPrimaryPeer = spec.peerStringField > 0 && field.number == spec.peerStringField && field.wire == 2
+                val isFallbackPeer =
+                    !primaryPeerSet &&
+                        spec.fallbackPeerStringField > 0 &&
+                        field.number == spec.fallbackPeerStringField &&
+                        field.wire == 2
+                if (isPrimaryPeer || isFallbackPeer) {
                     val peer = String(buf, field.valueStart, field.end - field.valueStart, Charsets.UTF_8)
-                    bodyPeerRaw = peer
-                    bodyGroup =
-                        if (peer.isNotEmpty() && peer.all { it in '0'..'9' }) {
-                            peer.toLongOrNull()?.takeIf { it > 0 }?.toString()
-                        } else {
-                            null
+                    // 空字符串（如临时会话尚未填充 peer_uid）视作缺失而非非法，避免误跳过整个同步节点。
+                    if (peer.isNotEmpty()) {
+                        if (isPrimaryPeer) primaryPeerSet = true
+                        bodyPeerRaw = peer
+                        if (spec.groupCodeVarintField <= 0) {
+                            bodyGroup =
+                                if (peer.all { it in '0'..'9' }) {
+                                    peer.toLongOrNull()?.takeIf { it > 0L }?.toString()
+                                } else {
+                                    null
+                                }
                         }
-                    bodyC2cPeer = peer.takeIf { NtMsgAccess.isUid(it) }
+                        bodyC2cPeer = peer.takeIf { NtMsgAccess.isUid(it) }
+                    }
                 }
             }
             if (bodyPeerRaw != null && bodyGroup == null && bodyC2cPeer == null) return null
         }
+
+        val containerGroupCode = bodyGroup?.toLongOrNull()
         var output: ByteArrayOutputStream? = null
         var copied = start
         scanWire(buf, start, end) { field ->
-            val target = when (depth) { 0 -> 8; 1 -> 4; else -> 8 }
-            if (field.number == target && field.wire == 2) {
-                if (depth == 2) {
-                    val recall = inspectSyncMessage(buf, field.valueStart, field.end, selfUid)
-                    if (recall != null && shouldFilterSyncRecall(recall, selfUid, bodyPeerRaw, bodyGroup, bodyC2cPeer)) {
-                        val out = output ?: ByteArrayOutputStream().also { output = it }
-                        out.write(buf, copied, field.start - copied)
-                        copied = field.end
-                        recalls.add(recall)
-                    }
-                } else {
-                    val replacement = filterSyncContainer(buf, field.valueStart, field.end, depth + 1, selfUid, recalls)
-                    if (replacement != null) {
-                        val out = output ?: ByteArrayOutputStream().also { output = it }
-                        out.write(buf, copied, field.start - copied)
-                        out.write(buf, field.start, field.tagEnd - field.start)
-                        writeWireLength(out, replacement.size)
-                        out.write(replacement)
-                        copied = field.end
-                    }
+            val matchesMsgField =
+                field.wire == 2 &&
+                    (field.number == spec.msgField || (spec.fallbackMsgField > 0 && field.number == spec.fallbackMsgField))
+            if (matchesMsgField) {
+                val recall = inspectSyncMessage(buf, field.valueStart, field.end, selfUid, containerGroupCode)
+                if (recall != null && shouldFilterSyncRecall(recall, selfUid, bodyPeerRaw, bodyGroup, bodyC2cPeer)) {
+                    val out = output ?: ByteArrayOutputStream().also { output = it }
+                    out.write(buf, copied, field.start - copied)
+                    copied = field.end
+                    recalls.add(recall)
                 }
             }
         }
@@ -157,9 +438,18 @@ internal object RevokePushParser {
     ): Boolean {
         val effectiveSelf = resolveSelfUid(runtimeSelfUid, recall.packetSelfUid)
         if (!NtMsgAccess.isUid(effectiveSelf)) return false
-        if (recall.operatorUid == effectiveSelf) return false
+        if (recall.operatorUid.isNotEmpty() && recall.operatorUid == effectiveSelf) return false
         return when (recall.kind) {
-            Kind.GROUP -> bodyGroup != null && recall.peerCandidates.singleOrNull() == bodyGroup
+            Kind.GROUP -> {
+                if (bodyGroup != null) {
+                    recall.peerCandidates.singleOrNull() == bodyGroup
+                } else if (bodyPeerRaw != null) {
+                    false
+                } else {
+                    recall.peerCandidates.isNotEmpty()
+                }
+            }
+
             Kind.C2C -> {
                 if (bodyPeerRaw != null) {
                     bodyC2cPeer != null &&
@@ -237,11 +527,18 @@ internal object RevokePushParser {
         out.write(value)
     }
 
+    private fun isC2cRecallHead(type: Long?, subtype: Long?): Boolean =
+        type == 528L && (subtype == 138L || subtype == 139L)
+
+    private fun isGroupRecallHead(type: Long?, subtype: Long?): Boolean =
+        type == 732L && (subtype == 17L || subtype == 16L)
+
     private fun inspectSyncMessage(
         buf: ByteArray,
         start: Int,
         end: Int,
         selfUid: String,
+        containerGroupCode: Long? = null,
     ): RecallPush? {
         var type: Long? = null
         var subtype: Long? = null
@@ -277,12 +574,23 @@ internal object RevokePushParser {
         val effectiveSelfUid = resolveSelfUid(selfUid, packetSelfUid)
         val fingerprint = canonicalMsgPushFingerprint(buf, start, end)
         return when {
-            type == 732L && subtype == 17L ->
-                inspectSyncGroupRecall(buf, contentStart, contentEnd, routing, packetSelfUid, fingerprint)
-            type == 528L && subtype == 138L -> {
+            isGroupRecallHead(type, subtype) ->
+                inspectSyncGroupRecall(
+                    buf = buf,
+                    contentStart = contentStart,
+                    contentEnd = contentEnd,
+                    routing = routing,
+                    packetSelfUid = packetSelfUid,
+                    fingerprint = fingerprint,
+                    allowUnwrappedFallback = subtype == 17L,
+                    containerGroupCode = containerGroupCode,
+                )
+
+            isC2cRecallHead(type, subtype) -> {
                 val content = buf.copyOfRange(contentStart, contentEnd)
                 c2cRecall(content, routing, effectiveSelfUid, packetSelfUid, fingerprint)
             }
+
             else -> null
         }
     }
@@ -294,17 +602,25 @@ internal object RevokePushParser {
         routing: ProtoMessage?,
         packetSelfUid: String,
         fingerprint: String,
+        allowUnwrappedFallback: Boolean,
+        containerGroupCode: Long?,
     ): RecallPush? {
-        // 标准形态：7 字节前缀 + GroupMsgRecall；若前缀剥离后无法解析则回退到无前缀形态。
+        // 标准形态：7 字节前缀 + GroupMsgRecall；732/17 允许无前缀兜底，732/16 严格要求 7 字节前缀。
         val prefixed =
             if (contentEnd - contentStart > GROUP_CONTENT_PREFIX) {
-                parseSyncGroupBody(buf, contentStart + GROUP_CONTENT_PREFIX, contentEnd, routing, strictOp = true)
+                parseSyncGroupBody(buf, contentStart + GROUP_CONTENT_PREFIX, contentEnd, routing, containerGroupCode)
             } else {
                 null
             }
         val parsed =
             prefixed
-                ?: parseSyncGroupBody(buf, contentStart, contentEnd, routing, strictOp = true)
+                ?: (
+                    if (allowUnwrappedFallback) {
+                        parseSyncGroupBody(buf, contentStart, contentEnd, routing, containerGroupCode)
+                    } else {
+                        null
+                    }
+                    )
                 ?: return null
         return RecallPush(
             kind = Kind.GROUP,
@@ -328,10 +644,11 @@ internal object RevokePushParser {
         start: Int,
         end: Int,
         routing: ProtoMessage?,
-        strictOp: Boolean,
+        containerGroupCode: Long?,
     ): SyncGroupBody? {
         var op: Long? = null
         var group: Long? = null
+        var hasRecallBlock = false
         var operator: String? = null
         val seqs = LinkedHashSet<Long>()
         try {
@@ -339,6 +656,7 @@ internal object RevokePushParser {
                 if (field.wire == 0 && field.number == 1) op = field.value
                 if (field.wire == 0 && field.number == 4) group = field.value
                 if (field.wire == 2 && field.number == 11) {
+                    hasRecallBlock = true
                     scanWire(buf, field.valueStart, field.end) { info ->
                         if (info.number == 1 && info.wire == 2) {
                             operator = String(buf, info.valueStart, info.end - info.valueStart, Charsets.UTF_8)
@@ -355,18 +673,17 @@ internal object RevokePushParser {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        val uid = operator?.takeIf { NtMsgAccess.isUid(it) } ?: return null
-        if (strictOp) {
-            if (op != GROUP_OP_TYPE_RECALL) return null
-        } else if (op != null && op != GROUP_OP_TYPE_RECALL) {
-            return null
-        }
+        if (op != GROUP_OP_TYPE_RECALL || !hasRecallBlock) return null
+        val uid = operator?.takeIf { NtMsgAccess.isUid(it) }
+        // 常规群撤回携带 u_xxx 操作者；若机器人/系统撤回未带 u_xxx，但明确存在 op_type=7 与正向 msg_seq，同样识别并拦截。
+        if (uid == null && seqs.isEmpty()) return null
         val groupCode =
             group?.takeIf { it > 0 }
                 ?: routing?.message(8)?.varint(1)?.takeIf { it > 0 }
                 ?: routing?.varint(1)?.takeIf { it > 0 }
+                ?: containerGroupCode?.takeIf { it > 0 }
                 ?: return null
-        return SyncGroupBody(groupCode, uid, seqs.toList())
+        return SyncGroupBody(groupCode, uid ?: operator.orEmpty(), seqs.toList())
     }
 
     /** Hash the canonical MsgPush field 1 tag and length followed by Message bytes. */
@@ -414,22 +731,28 @@ internal object RevokePushParser {
         selfUid: String,
     ): RecallPush? {
         if (cmd != CMD_MSG_PUSH || proto == null || proto.isEmpty()) return null
-        val message = parse(proto, 0, proto.size).message(1) ?: return null
+        val outer = parse(proto, 0, proto.size)
+        val messageRaw = outer.bytes(1) ?: return null
+        val message = parse(messageRaw, 0, messageRaw.size)
         val head = message.message(2) ?: return null
+        val msgType = head.varint(1)
+        val subType = head.varint(2)
         val kind =
             when {
-                head.varint(1) == 528L && head.varint(2) == 138L -> Kind.C2C
-                head.varint(1) == 732L && head.varint(2) == 17L -> Kind.GROUP
+                isC2cRecallHead(msgType, subType) -> Kind.C2C
+                isGroupRecallHead(msgType, subType) -> Kind.GROUP
                 else -> return null
             }
         val routing = message.message(1)
         val packetSelfUid = routing?.string(6)?.takeIf { NtMsgAccess.isUid(it) }.orEmpty()
         val effectiveSelfUid = resolveSelfUid(selfUid, packetSelfUid)
         val content = message.message(3)?.bytes(2) ?: return null
-        val fingerprint = "${proto.size}:${proto.contentHashCode()}"
+        // 与离线同步保持一致：只对 canonical field 1 (Message) 计算指纹，
+        // 避免 MsgPush 外层携带 field 2/3/4/5/7 时与 InfoSyncPush/GroupMsgPush/C2cMsgPush 产生不同指纹导致重复灰条。
+        val fingerprint = canonicalMsgPushFingerprint(messageRaw, 0, messageRaw.size)
         return when (kind) {
             Kind.C2C -> c2cRecall(content, routing, effectiveSelfUid, packetSelfUid, fingerprint)
-            Kind.GROUP -> groupRecall(content, routing, packetSelfUid, fingerprint)
+            Kind.GROUP -> groupRecall(content, routing, packetSelfUid, fingerprint, strictSubType16 = subType == 16L)
         }
     }
 
@@ -468,6 +791,7 @@ internal object RevokePushParser {
         }
         peers.add(toUid)
         peers.add(fromUid)
+        routing?.string(2)?.let { peers.add(it) }
         routing?.string(6)?.let { peers.add(it) }
         return RecallPush(
             kind = Kind.C2C,
@@ -501,35 +825,40 @@ internal object RevokePushParser {
     }
 
     /**
-     * GroupMsgRecall: op_type must be 7 when present, group_code is field 4, operator in msg_recall.
-     * Supports both the standard 7-byte prefixed payload and an unwrapped nested protobuf payload.
+     * GroupMsgRecall: op_type must be 7 when present (and strictly required for 732/16),
+     * group_code is field 4, operator & msg_infos in msg_recall (field 11).
+     * Supports both the standard 7-byte prefixed payload and (for 732/17) an unwrapped protobuf fallback.
      */
     private fun groupRecall(
         content: ByteArray,
         routing: ProtoMessage?,
         packetSelfUid: String,
         fingerprint: String,
+        strictSubType16: Boolean = false,
     ): RecallPush? {
         if (content.size > GROUP_CONTENT_PREFIX) {
             val prefixed = parseGroupRecallMessage(
-                content,
-                GROUP_CONTENT_PREFIX,
-                content.size,
-                routing,
-                packetSelfUid,
-                fingerprint,
-                strictWire = false,
+                content = content,
+                start = GROUP_CONTENT_PREFIX,
+                end = content.size,
+                routing = routing,
+                packetSelfUid = packetSelfUid,
+                fingerprint = fingerprint,
+                strictWire = strictSubType16,
+                requireOpAndBlock = strictSubType16,
             )
             if (prefixed != null) return prefixed
         }
+        if (strictSubType16) return null
         return parseGroupRecallMessage(
-            content,
-            0,
-            content.size,
-            routing,
-            packetSelfUid,
-            fingerprint,
+            content = content,
+            start = 0,
+            end = content.size,
+            routing = routing,
+            packetSelfUid = packetSelfUid,
+            fingerprint = fingerprint,
             strictWire = true,
+            requireOpAndBlock = false,
         )
     }
 
@@ -541,30 +870,41 @@ internal object RevokePushParser {
         packetSelfUid: String,
         fingerprint: String,
         strictWire: Boolean,
+        requireOpAndBlock: Boolean,
     ): RecallPush? {
         if (end <= start) return null
         if (strictWire && !isStrictProto(content, start, end)) return null
         val recall = parse(content, start, end)
         val opType = recall.varint(1)
-        if (opType != null && opType != GROUP_OP_TYPE_RECALL) return null
+        if (requireOpAndBlock) {
+            if (opType != GROUP_OP_TYPE_RECALL) return null
+        } else if (opType != null && opType != GROUP_OP_TYPE_RECALL) {
+            return null
+        }
         val info = recall.message(11)
+        if (requireOpAndBlock && info == null) return null
+        val seqs = groupSeqs(info)
+        val strictUid = info?.string(1)?.takeIf { NtMsgAccess.isUid(it) }
+        val fallbackUid = if (!strictWire) recall.strings().firstOrNull { NtMsgAccess.isUid(it) } else null
         val operator =
-            info?.string(1)?.takeIf { NtMsgAccess.isUid(it) }
-                ?: (if (!strictWire) recall.strings().firstOrNull { NtMsgAccess.isUid(it) } else null)
-                ?: return null
+            strictUid
+                ?: fallbackUid
+                ?: (if (opType == GROUP_OP_TYPE_RECALL && info != null && seqs.isNotEmpty()) info.string(1).orEmpty() else return null)
         val peers = LinkedHashSet<String>()
         recall.varint(4)?.let { peers.add(it.toString()) }
         routing?.message(8)?.varint(1)?.let { peers.add(it.toString()) }
         routing?.varint(1)?.let { peers.add(it.toString()) }
         routing?.varint(5)?.let { peers.add(it.toString()) }
         recall.rootVarints().forEach { peers.add(it.toString()) }
+        val peerCandidates = peers.filter { it.length in 5..12 }
+        if (requireOpAndBlock && peerCandidates.isEmpty()) return null
         return RecallPush(
             kind = Kind.GROUP,
             chatType = NtMsgAccess.CHAT_TYPE_GROUP,
             operatorUid = operator,
-            peerCandidates = peers.filter { it.length in 5..12 },
+            peerCandidates = peerCandidates,
             fingerprint = fingerprint,
-            messageSeqs = groupSeqs(info),
+            messageSeqs = seqs,
             packetSelfUid = packetSelfUid,
         )
     }

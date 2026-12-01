@@ -1,7 +1,9 @@
 package com.qm.qqzygisk.hook.app.hooker
 
 import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
+import com.qm.qqzygisk.hook.app.chat.RevokeMessageLookup
 import com.qm.qqzygisk.hook.app.chat.RevokePushParser
+import com.qm.qqzygisk.hook.app.chat.RevokeTip
 import com.qm.qqzygisk.hook.extension.HookDeoptimizer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -128,5 +130,84 @@ class AntiRevokeReliabilityTest {
         assertFalse(AntiRevokeHooker.shouldPassOwnRecall(otherGroup, "", now + 1_000L))
         // 超出时间窗口后不再放行
         assertFalse(AntiRevokeHooker.shouldPassOwnRecall(sameGroup, "", now + 10_000L))
+    }
+
+    private class FakeFromServiceMsg
+    private class FakeToServiceMsg
+    private class FakeMsfMessagePair(
+        @Suppress("unused") val toServiceMsg: FakeToServiceMsg?,
+        @Suppress("unused") val fromServiceMsg: FakeFromServiceMsg,
+    )
+
+    @Test
+    fun `extractServiceMessages unwraps QQ 9x 4-arg MsfMessagePair as well as 1-arg wrapper and direct args`() {
+        val from = FakeFromServiceMsg()
+        val to = FakeToServiceMsg()
+        val pushPair = FakeMsfMessagePair(null, from)
+        val replyPair = FakeMsfMessagePair(to, from)
+
+        // QQ 9.3.90 实际签名: dispatchRespMsg(MobileQQ, MsfMessagePair, MsfRespHandleUtil, MsfServiceSdk)
+        val extractedPush = AntiRevokeHooker.extractServiceMessages(arrayOf("mobileQQ", pushPair, "respUtil", "msfSdk"))
+        assertEquals(from, extractedPush?.fromServiceMsg)
+        assertNull(extractedPush?.toServiceMsg)
+
+        val extractedReply = AntiRevokeHooker.extractServiceMessages(arrayOf("mobileQQ", replyPair, "respUtil", "msfSdk"))
+        assertEquals(from, extractedReply?.fromServiceMsg)
+        assertEquals(to, extractedReply?.toServiceMsg)
+
+        // 单参包装与直接传参兼容形态
+        val extractedSingle = AntiRevokeHooker.extractServiceMessages(arrayOf(pushPair))
+        assertEquals(from, extractedSingle?.fromServiceMsg)
+        val extractedDirect = AntiRevokeHooker.extractServiceMessages(arrayOf(to, from))
+        assertEquals(from, extractedDirect?.fromServiceMsg)
+        assertEquals(to, extractedDirect?.toServiceMsg)
+    }
+
+    @Test
+    fun `shouldPassOwnRecall never treats empty-operator group recall as own recall when selfUid is known`() {
+        val self = "u_self12345"
+        val botRecall = RevokePushParser.RecallPush(
+            kind = RevokePushParser.Kind.GROUP,
+            chatType = NtMsgAccess.CHAT_TYPE_GROUP,
+            operatorUid = "",
+            peerCandidates = listOf("123456"),
+            fingerprint = "fp-bot",
+            messageSeqs = listOf(99L),
+        )
+        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(botRecall, self))
+    }
+
+    @Test
+    fun `RevokeTip processCandidate skips already-recorded recalls and honors onlyIfLocalPresent for roam pulls`() {
+        val pending = listOf("fp:1" to 1L as Long?, "fp:2" to 2L as Long?, "fp:3" to 3L as Long?)
+        val lookedUp = mutableListOf<Long?>()
+        val inserted = mutableListOf<Long?>()
+        val marked = mutableListOf<Long>()
+
+        val resolved = RevokeTip.processCandidate(
+            pending = pending,
+            sameAccount = { true },
+            lookup = { seq ->
+                lookedUp.add(seq)
+                when (seq) {
+                    2L -> RevokeMessageLookup.Status.MISSING
+                    3L -> RevokeMessageLookup.Status.PRESENT
+                    else -> RevokeMessageLookup.Status.UNKNOWN
+                }
+            },
+            insert = { _, seq, _ ->
+                inserted.add(seq)
+                RevokeTip.Outcome.ACCEPTED
+            },
+            mark = { marked.add(it) },
+            alreadyRecorded = { seq -> seq == 1L },
+            onlyIfLocalPresent = true,
+        )
+
+        assertTrue(resolved)
+        // seq=1 已记录过 -> 直接跳过 lookup 与 insert；seq=2 本地不存在 -> 漫游拉取不插灰条；seq=3 本地存在 -> 插灰条并记标记
+        assertEquals(listOf<Long?>(2L, 3L), lookedUp)
+        assertEquals(listOf<Long?>(3L), inserted)
+        assertEquals(listOf(3L), marked)
     }
 }

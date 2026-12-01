@@ -1,6 +1,7 @@
 package com.qm.qqzygisk.hook.app.chat
 
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
+import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -55,7 +56,15 @@ internal object NtMsgAccess {
     val knownMsfDispatcherClasses =
         arrayOf(
             "mqq.app.msghandle.MSFRespHandleTask",
-            "mqq.app.msghandle.MsfRespHandleUtil",
+            "com.tencent.mobileqq.msf.sdk.MsfRespHandleUtil",
+            "mqq.app.MainService\$1",
+            "mqq.app.MainService\$2",
+            "com.tencent.mobileqq.servlet.PushServlet",
+            "com.tencent.qqnt.kernel.msf.KMsgServlet",
+            "com.tencent.qqnt.kernel.msf.KMsgServlet\$a",
+            "com.tencent.qqnt.kernel.msf.KernelServlet",
+            "com.tencent.qqnt.kernel.msf.c",
+            "com.tencent.mobileqq.injector.u",
         )
     val messageFacades =
         arrayOf(
@@ -210,21 +219,41 @@ internal object NtMsgAccess {
         val runtime = runCatching { currentRuntime() }.getOrNull()
         val direct =
             runtime?.let {
-                listOf("getCurrentUid", "getCurrentAccountUid", "getSelfUid")
+                listOf("getCurrentUid", "getCurrentAccountUid", "getSelfUid", "getCurrentUidFromSp")
                     .firstNotNullOfOrNull { name -> asString(invokeNoArg(it, name)) }
             }
         if (isUid(direct)) {
-            if (uin.isNotEmpty()) cachedSelfIdentity = uin to direct!!
-            return direct!!
+            cacheAndPersistSelfUid(uin, direct!!)
+            return direct
         }
         if (uin.isNotEmpty()) {
             val converted = runCatching { uidFromUin(uin) }.getOrNull()
             if (isUid(converted)) {
-                cachedSelfIdentity = uin to converted!!
-                return converted!!
+                cacheAndPersistSelfUid(uin, converted!!)
+                return converted
+            }
+            val persisted = runCatching {
+                HookSettings.getString(selfUidSettingKey(uin), "")
+            }.getOrNull()
+            if (isUid(persisted)) {
+                cachedSelfIdentity = uin to persisted!!
+                return persisted
             }
         }
         return ""
+    }
+
+    private fun selfUidSettingKey(uin: String): String = "anti_revoke_self_uid_$uin"
+
+    private fun cacheAndPersistSelfUid(uin: String, uid: String) {
+        if (uin.isEmpty()) return
+        cachedSelfIdentity = uin to uid
+        runCatching {
+            val key = selfUidSettingKey(uin)
+            if (HookSettings.getString(key, "") != uid) {
+                HookSettings.setString(key, uid)
+            }
+        }
     }
 
     fun uidFromUin(uin: String): String? = convertUinUid("getUidFromUin", uin)
@@ -380,6 +409,18 @@ internal object NtMsgAccess {
     ): Boolean {
         val method = findSingleArgMethod(target.javaClass, name, paramType) ?: return false
         return runCatching { method.invoke(target, arg) }.isSuccess
+    }
+
+    fun writeField(
+        target: Any,
+        name: String,
+        value: Any?,
+    ): Boolean {
+        val field = findField(target.javaClass, name) ?: return false
+        return runCatching {
+            field.set(target, value)
+            true
+        }.getOrDefault(false)
     }
 
     fun read(

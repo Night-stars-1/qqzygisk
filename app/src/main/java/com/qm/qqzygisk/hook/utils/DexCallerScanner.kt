@@ -9,6 +9,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -162,13 +163,41 @@ internal object DexCallerScanner {
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory || !entry.name.endsWith(".dex", ignoreCase = true)) continue
-                    val dexBytes = zip.getInputStream(entry).use { it.readBytes() }
+                    val dexBytes = readEntryBytes(zip, entry)
                     found.addAll(scanDex(dexBytes, targets))
                 }
             }
             return found.toList()
         }
         return emptyList()
+    }
+
+    private fun readEntryBytes(zip: ZipFile, entry: ZipEntry): ByteArray {
+        val declaredSize = entry.size
+        zip.getInputStream(entry).use { input ->
+            if (declaredSize in 112L..64L * 1024 * 1024) {
+                val expected = declaredSize.toInt()
+                val buf = ByteArray(expected)
+                var offset = 0
+                while (offset < expected) {
+                    val read = input.read(buf, offset, expected - offset)
+                    if (read < 0) break
+                    offset += read
+                }
+                if (offset == expected) {
+                    val extra = input.read()
+                    if (extra < 0) return buf
+                    val tail = input.readBytes()
+                    val merged = ByteArray(offset + 1 + tail.size)
+                    System.arraycopy(buf, 0, merged, 0, offset)
+                    merged[offset] = extra.toByte()
+                    if (tail.isNotEmpty()) System.arraycopy(tail, 0, merged, offset + 1, tail.size)
+                    return merged
+                }
+                return buf.copyOf(offset)
+            }
+            return input.readBytes()
+        }
     }
 
     /**
