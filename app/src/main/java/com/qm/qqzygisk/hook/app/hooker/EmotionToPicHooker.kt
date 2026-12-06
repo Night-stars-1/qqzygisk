@@ -3,7 +3,7 @@ package com.qm.qqzygisk.hook.app.hooker
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 

@@ -5,7 +5,7 @@ import android.content.Context
 import com.qm.qqzygisk.hook.app.QQEntry
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Constructor

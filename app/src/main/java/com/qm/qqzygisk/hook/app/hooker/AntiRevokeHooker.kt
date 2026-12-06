@@ -7,10 +7,10 @@ import com.qm.qqzygisk.hook.app.chat.RecalledMessages
 import com.qm.qqzygisk.hook.app.chat.RevokePushParser
 import com.qm.qqzygisk.hook.app.chat.RevokeTip
 import com.qm.qqzygisk.hook.app.data.HostData
-import com.qm.qqzygisk.hook.extension.HookDeoptimizer
-import com.qm.qqzygisk.hook.extension.MemberHookCreator
-import com.qm.qqzygisk.hook.extension.MethodCall
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.HookDeoptimizer
+import io.github.nightstars1.hookbridge.MemberHookCreator
+import io.github.nightstars1.hookbridge.MethodCall
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.DexCallerScanner
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
@@ -606,7 +606,6 @@ object AntiRevokeHooker : BaseHooker() {
         method.isAccessible = true
         return try {
             method.hook(action)
-            HookDeoptimizer.markHooked(method)
             true
         } catch (th: Throwable) {
             hookedMethods.remove(id)

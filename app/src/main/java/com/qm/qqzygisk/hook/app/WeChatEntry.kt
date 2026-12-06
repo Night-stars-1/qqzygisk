@@ -7,7 +7,7 @@ import com.qm.qqzygisk.hook.app.hooker.EmoticonButtonHooker
 import com.qm.qqzygisk.hook.app.hooker.WeChatSettingHooker
 import com.qm.qqzygisk.hook.app.host.HostRuntime
 import com.qm.qqzygisk.hook.app.host.WeChatHostBridge
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log

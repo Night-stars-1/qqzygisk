@@ -6,7 +6,7 @@ import android.content.Intent
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.base.IStartActivityHookDecorator
-import com.qm.qqzygisk.hook.extension.hookAll
+import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.utils.Log
 
 object StartActivityHooker : BaseHooker() {

@@ -5,15 +5,7 @@ import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.HostClassScanner
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.ModuleUtils
-import com.v7878.unsafe.invoke.EmulatedStackFrame
-import com.v7878.unsafe.invoke.Transformers
-import com.v7878.vmtools.HookTransformer
-import com.v7878.vmtools.Hooks
-import com.v7878.vmtools.Hooks.EntryPointType
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import java.lang.invoke.MethodHandle
+import io.github.nightstars1.hookbridge.intercept
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -65,11 +57,9 @@ object AtMemberOrderHooker : BaseHooker() {
     private const val MEMBER_INFO_CLASS = "com.tencent.qqnt.kernel.nativeinterface.MemberInfo"
     private const val ROLE_CLASS = "com.tencent.qqnt.kernelpublic.nativeinterface.MemberRole"
 
-    /** 构造器实参：0 是正在构造的提交对象，1 是用例，2/3 是已分组的成员列表和字母索引。 */
-    private const val FRAME_LIST_INDEX = 2
-    private const val FRAME_INDEX_INDEX = 3
-    private const val XP_LIST_INDEX = 1
-    private const val XP_INDEX_INDEX = 2
+    /** 构造器参数（不含正在构造的对象）：0 是用例，1/2 是已分组的成员列表和字母索引。 */
+    private const val LIST_ARG = 1
+    private const val INDEX_ARG = 2
 
     private class Prepared(
         val constructor: Constructor<*>,
@@ -88,10 +78,9 @@ object AtMemberOrderHooker : BaseHooker() {
 
     override fun initOnce() {
         prepared = prepare()
-        if (ModuleUtils.isXpEnvironment) {
-            installXposed(prepared.constructor)
-        } else {
-            installNative(prepared.constructor)
+        prepared.constructor.intercept { chain ->
+            apply(chain.arg(LIST_ARG), chain.arg(INDEX_ARG))
+            chain.proceed()
         }
         Log.info("@ 列表排序已安装: ${prepared.constructor.declaringClass.name}")
     }
@@ -128,36 +117,6 @@ object AtMemberOrderHooker : BaseHooker() {
             parameters[0] == useCase &&
             List::class.java.isAssignableFrom(parameters[1]) &&
             List::class.java.isAssignableFrom(parameters[2])
-    }
-
-    private fun installNative(constructor: Constructor<*>) {
-        Hooks.hook(
-            constructor,
-            EntryPointType.DIRECT,
-            HookTransformer { original: MethodHandle, frame: EmulatedStackFrame ->
-                val accessor = frame.accessor()
-                apply(
-                    accessor.getValue(FRAME_LIST_INDEX),
-                    accessor.getValue(FRAME_INDEX_INDEX),
-                )
-                Transformers.invokeExact(original, frame)
-            },
-            EntryPointType.DIRECT,
-        )
-    }
-
-    private fun installXposed(constructor: Constructor<*>) {
-        XposedBridge.hookMethod(
-            constructor,
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    apply(
-                        param.args.getOrNull(XP_LIST_INDEX),
-                        param.args.getOrNull(XP_INDEX_INDEX),
-                    )
-                }
-            },
-        )
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -7,7 +7,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HostClassScanner
 import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log

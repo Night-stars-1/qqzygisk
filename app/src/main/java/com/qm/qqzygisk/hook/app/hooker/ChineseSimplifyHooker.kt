@@ -11,9 +11,9 @@ import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.chat.ChatTextSimplifier
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
-import com.qm.qqzygisk.hook.extension.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
+import io.github.nightstars1.hookbridge.hook
 import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method

@@ -21,7 +21,7 @@ import com.qm.qqzygisk.hook.app.chat.ChatMenuPosition
 import com.qm.qqzygisk.hook.app.chat.ChatMenuType
 import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
 import com.qm.qqzygisk.hook.app.chat.NtRepeater
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Field

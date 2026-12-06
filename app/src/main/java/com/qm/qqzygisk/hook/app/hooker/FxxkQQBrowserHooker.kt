@@ -4,7 +4,7 @@ import android.content.Intent
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import com.qm.qqzygisk.hook.app.base.IStartActivityHookDecorator
-import com.qm.qqzygisk.hook.extension.MethodCall
+import io.github.nightstars1.hookbridge.MethodCall
 import com.qm.qqzygisk.hook.parasitic.AppParasitics.appContext
 import com.qm.qqzygisk.hook.utils.HookSettings
 import java.util.regex.Pattern

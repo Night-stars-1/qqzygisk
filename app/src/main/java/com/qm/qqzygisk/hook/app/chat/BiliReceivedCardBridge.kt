@@ -3,7 +3,7 @@ package com.qm.qqzygisk.hook.app.chat
 import android.view.View
 import android.view.ViewGroup
 import com.qm.qqzygisk.R
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Field

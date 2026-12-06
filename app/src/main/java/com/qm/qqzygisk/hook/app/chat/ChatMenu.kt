@@ -5,7 +5,7 @@ import android.view.View
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
-import com.qm.qqzygisk.hook.extension.hookAll
+import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.injectModuleAppResources
 import java.lang.reflect.Field

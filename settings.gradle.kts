@@ -21,12 +21,12 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven("https://central.sonatype.com/repository/maven-snapshots")
-        maven("https://api.xposed.info/")
     }
 }
 
 rootProject.name = "qqzygisk"
 include(":app")
+include(":hookbridge")
 includeBuild("AndroidVMTools") {
     dependencySubstitution {
         // 将远程坐标替换为本地项目

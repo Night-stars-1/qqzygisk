@@ -9,7 +9,7 @@ import com.qm.qqzygisk.hook.app.data.HostData
 import com.qm.qqzygisk.hook.app.hooker.EmoticonButtonHooker
 import com.qm.qqzygisk.hook.app.host.ChatSessionRef
 import com.qm.qqzygisk.hook.app.host.SessionTarget
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method

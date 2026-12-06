@@ -4,7 +4,7 @@ import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
 import com.qm.qqzygisk.hook.app.chat.RevokeMessageLookup
 import com.qm.qqzygisk.hook.app.chat.RevokePushParser
 import com.qm.qqzygisk.hook.app.chat.RevokeTip
-import com.qm.qqzygisk.hook.extension.HookDeoptimizer
+import io.github.nightstars1.hookbridge.HookDeoptimizer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

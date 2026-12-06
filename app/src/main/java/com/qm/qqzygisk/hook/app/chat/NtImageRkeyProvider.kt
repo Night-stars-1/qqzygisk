@@ -2,7 +2,7 @@ package com.qm.qqzygisk.hook.app.chat
 
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap

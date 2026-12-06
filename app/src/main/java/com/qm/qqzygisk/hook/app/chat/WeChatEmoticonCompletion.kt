@@ -2,7 +2,7 @@ package com.qm.qqzygisk.hook.app.chat
 
 import android.os.Handler
 import android.os.Looper
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Field
 import java.lang.reflect.Method

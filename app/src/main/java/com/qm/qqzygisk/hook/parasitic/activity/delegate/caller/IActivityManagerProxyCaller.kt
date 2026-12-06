@@ -12,7 +12,6 @@ import com.qm.qqzygisk.hook.parasitic.AppParasitics.hostApplication
 import com.qm.qqzygisk.hook.parasitic.activity.config.ActivityProxyConfig
 import com.qm.qqzygisk.hook.parasitic.activity.proxy.ModuleActivity
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.ModuleUtils.isXpEnvironment
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 

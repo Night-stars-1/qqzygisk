@@ -1,6 +1,8 @@
 # qqhook
 
-Zygisk 模块：在 QQ、微信和抖音好友私信的聊天表情按钮上长按，打开本地图片面板。
+Zygisk / LSPosed 模块：在 QQ、微信和抖音好友私信的聊天表情按钮上长按，打开本地图片面板。
+
+同一 APK 可作为 Zygisk 模块（刷入 ZIP）或 LSPosed 模块（libxposed API 101+，作用域固定为三个宿主）使用，二选一即可，不要同时启用。Hook 层位于独立库 [`hookbridge`](hookbridge/README.md)，其他项目可直接复用。
 
 各宿主分别保存自己的目录配置。所有宿主的 **QQ Zygisk → 表情目录** 都提供相同的三个入口：QQ Zygisk 图片目录、FunBox 表情目录、TGStickersExported 表情目录。三种来源都会被面板扫描；新建分类、保存图片使用第一个目录。
 

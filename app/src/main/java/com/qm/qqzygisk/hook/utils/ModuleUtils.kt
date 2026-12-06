@@ -1,17 +1,12 @@
 package com.qm.qqzygisk.hook.utils
 
-import android.app.AndroidAppHelper
 import com.qm.qqzygisk.BuildConfig
 import com.v7878.zygisk.ZygoteLoader
+import io.github.nightstars1.hookbridge.HookBridge
+import io.github.nightstars1.hookbridge.HookFramework
 
 internal object ModuleUtils {
-    private var isZygiskLoaded = false
-
-    /** Xposed 模块是否已被装载 */
-    private var isXpLoaded = false
     var modulePackageName = BuildConfig.APPLICATION_ID
-
-    val isXpEnvironment get() = isXpLoaded
 
     /**
      * 模块 APK 在宿主私有目录中的副本后缀（安装脚本 customize.sh 负责放置）。
@@ -23,7 +18,12 @@ internal object ModuleUtils {
     private const val FALLBACK_HOST_PACKAGE = "com.tencent.mobileqq"
 
     /** LSPosed 模式下由框架下发的模块 APK 路径 */
+    @Volatile
     private var xpModuleAppFilePath: String? = null
+
+    /** LSPosed 模式下当前进程首个加载的宿主包名 */
+    @Volatile
+    private var xpPackageName: String? = null
 
     /**
      * 资源注入用的模块 APK 路径。
@@ -39,14 +39,14 @@ internal object ModuleUtils {
     /**
      * Hook 宿主的包名
      */
-    val packageName: String? get() = if (isXpEnvironment) AndroidAppHelper.currentApplicationInfo().packageName else ZygoteLoader.getPackageName()
-
-    fun onZygiskLoadModule() {
-        isZygiskLoaded = true
-    }
+    val packageName: String?
+        get() = if (HookBridge.framework == HookFramework.XPOSED) xpPackageName else ZygoteLoader.getPackageName()
 
     fun onXpLoadModule(appFilePath: String) {
-        isXpLoaded = true
         xpModuleAppFilePath = appFilePath
+    }
+
+    fun onXpFirstPackage(packageName: String) {
+        xpPackageName = packageName
     }
 }

@@ -3,7 +3,6 @@ package com.qm.qqzygisk.hook.parasitic
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
-import android.app.AndroidAppHelper
 import android.app.Application
 import android.app.Instrumentation
 import android.content.BroadcastReceiver
@@ -24,7 +23,7 @@ import com.highcapable.kavaref.extension.lazyClassOrNull
 import com.highcapable.kavaref.extension.toClassOrNull
 import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.extension.InstrumentationDelegate
-import com.qm.qqzygisk.hook.extension.hook
+import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.parasitic.activity.config.ActivityProxyConfig
 import com.qm.qqzygisk.hook.parasitic.activity.delegate.impl.HandlerDelegateImpl
 import com.qm.qqzygisk.hook.parasitic.activity.delegate.impl.IActivityManagerProxyImpl

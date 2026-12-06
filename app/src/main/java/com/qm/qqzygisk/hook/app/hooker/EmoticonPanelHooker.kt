@@ -13,9 +13,9 @@ import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.chat.ImageFolderStore
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
-import com.qm.qqzygisk.hook.extension.MethodCall
-import com.qm.qqzygisk.hook.extension.hook
-import com.qm.qqzygisk.hook.extension.hookAll
+import io.github.nightstars1.hookbridge.MethodCall
+import io.github.nightstars1.hookbridge.hook
+import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
