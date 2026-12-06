@@ -12,6 +12,7 @@ import com.qm.qqzygisk.hook.app.hooker.AtMemberOrderHooker
 import com.qm.qqzygisk.hook.app.hooker.BiliMiniAppWebCardHooker
 import com.qm.qqzygisk.hook.app.hooker.ChatMenuHooker
 import com.qm.qqzygisk.hook.app.hooker.ChineseSimplifyHooker
+import com.qm.qqzygisk.hook.app.hooker.DefaultBubbleHooker
 import com.qm.qqzygisk.hook.app.hooker.DisableReplyAtHooker
 import com.qm.qqzygisk.hook.app.hooker.EmoticonButtonHooker
 import com.qm.qqzygisk.hook.app.hooker.EmoticonPanelHooker
@@ -125,6 +126,7 @@ object QQEntry {
                 SystemCameraHooker,
                 SettingHooker,
                 MsgFontHooker,
+                DefaultBubbleHooker,
                 ChineseSimplifyHooker,
                 AntiRevokeHooker,
             )
@@ -134,7 +136,8 @@ object QQEntry {
                 settings.addAll(hooker.extraSettings)
             }
             if (hooker !== QQPatchBlockHooker && hooker !== BiliMiniAppWebCardHooker &&
-                hooker !== DisableReplyAtHooker && hooker !== ChineseSimplifyHooker && hooker !in hostUiHookers
+                hooker !== DisableReplyAtHooker && hooker !== ChineseSimplifyHooker &&
+                hooker !== DefaultBubbleHooker && hooker !in hostUiHookers
             ) hooker.load()
         }
         StartActivityHooker.decorators.forEach { hooker ->
@@ -180,6 +183,7 @@ object QQEntry {
         AtMemberOrderHooker.load()
         // 正文转换只在宿主 UI ClassLoader 就绪后安装，失败不阻断其他功能。
         ChineseSimplifyHooker.load()
+        DefaultBubbleHooker.load()
     }
 
     /**

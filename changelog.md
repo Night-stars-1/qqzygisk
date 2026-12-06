@@ -1,3 +1,22 @@
+# qqhook v1.34
+
+## 新增
+
+- QQ Zygisk 设置新增「强制使用默认气泡」，默认关闭。开启后将聊天中的个性气泡显示为默认样式，切换后重启 QQ 可刷新已加载的消息。气泡解析入口按 QQ 9.3.75 核对。
+
+## 修复
+
+- QQ 群聊 @ 成员列表在各排序模式下都将机器人排在其他成员之后。
+- QQ 防撤回补齐新版消息分发入口、离线与漫游同步路径，并保留同步确认。
+
+## 下载
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.34/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[完整变更：v1.33...v1.34](https://github.com/Night-stars-1/qqzygisk/compare/v1.33...v1.34)
+
 # qqhook v1.33
 
 QQ 群聊的 @ 成员列表现在可以改排序，下次打开面板即按新顺序显示。
