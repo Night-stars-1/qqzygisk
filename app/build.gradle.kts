@@ -203,9 +203,3 @@ dependencies {
 
 //    implementation(files("libs/runtime-release.aar"))
 }
-
-//plugins.withId("io.github.nightstars1.ZygoteLoader") {
-//    configurations.implementation {
-//        exclude(group = "io.github.nightstars1.ZygoteLoader", module = "runtime")
-//    }
-//}

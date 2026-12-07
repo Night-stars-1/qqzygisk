@@ -2,9 +2,9 @@
 agp = "9.2.1"
 kotlin = "2.0.21"
 r8_annotations = "v1.0.1"
-androidvmtools = "b59db54b9d-SNAPSHOT"
+androidvmtools = "1.0.0"
 kavarefCore = "1.0.1"
-zygisk = "e985fbf57a-SNAPSHOT"
+zygisk = "1.2.0"
 lsparanoid = "0.6.0"
 browser = "1.9.0"
 appcompat = "1.7.1"
@@ -20,9 +20,9 @@ materialComponents = "1.14.0"
 markwon = "4.6.2"
 
 [libraries]
-androidvmtools = { module = "io.github.vova7878:AndroidVMTools", version.ref = "androidvmtools" }
+androidvmtools = { module = "io.github.night-stars-1:androidvmtools", version.ref = "androidvmtools" }
 r8-annotations = { module = "io.github.vova7878:R8Annotations", version.ref = "r8_annotations" }
-zygote-runtime = { module = "io.github.nightstars1.ZygoteLoader:runtime", version.ref = "zygisk" }
+zygote-runtime = { module = "io.github.night-stars-1:zygoteloader-runtime", version.ref = "zygisk" }
 kavaref-core = { module = "com.highcapable.kavaref:kavaref-core", version.ref = "kavarefCore" }
 kavaref-extension = { module = "com.highcapable.kavaref:kavaref-extension", version.ref = "kavarefCore" }
 browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
@@ -45,6 +45,7 @@ dexkit = { module = "org.luckypray:dexkit", version.ref = "dexkit" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
-java-zygisk = { id = "io.github.nightstars1.ZygoteLoader", version.ref = "zygisk" }
+java-zygisk = { id = "io.github.night-stars-1.zygoteloader", version.ref = "zygisk" }
+maven-publish = { id = "com.vanniktech.maven.publish", version = "0.36.0" }
 lsparanoid = { id = "org.lsposed.lsparanoid", version.ref = "lsparanoid" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
