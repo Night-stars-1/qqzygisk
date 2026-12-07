@@ -4,3 +4,6 @@
 [submodule "ZygoteLoader"]
 	path = ZygoteLoader
 	url = https://github.com/Night-stars-1/ZygoteLoader.git
+[submodule "hookbridge"]
+	path = hookbridge
+	url = https://github.com/Night-stars-1/hookbridge.git
