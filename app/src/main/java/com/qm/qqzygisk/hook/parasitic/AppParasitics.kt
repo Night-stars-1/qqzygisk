@@ -1,34 +1,21 @@
 package com.qm.qqzygisk.hook.parasitic
 
-import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.Application
 import android.app.Instrumentation
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
-import android.content.res.AssetManager
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.os.Build
-import android.os.Handler
-import com.highcapable.kavaref.KavaRef.Companion.asResolver
 import com.highcapable.kavaref.KavaRef.Companion.resolve
-import com.highcapable.kavaref.extension.classOf
 import com.highcapable.kavaref.extension.lazyClass
-import com.highcapable.kavaref.extension.lazyClassOrNull
-import com.highcapable.kavaref.extension.toClassOrNull
 import com.qm.qqzygisk.R
-import com.qm.qqzygisk.hook.extension.InstrumentationDelegate
-import io.github.nightstars1.hookbridge.hook
-import com.qm.qqzygisk.hook.parasitic.activity.config.ActivityProxyConfig
-import com.qm.qqzygisk.hook.parasitic.activity.delegate.impl.HandlerDelegateImpl
-import com.qm.qqzygisk.hook.parasitic.activity.delegate.impl.IActivityManagerProxyImpl
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.ModuleUtils
+import io.github.nightstars1.hookbridge.activity.ModuleActivities
+import io.github.nightstars1.hookbridge.hook
 
 @JvmOverloads
 fun Context.registerReceiver(
@@ -74,156 +61,7 @@ internal object AppParasitics {
 
     val appContext get() = hostApplication ?: appApplication
 
-    /**
-     * 获取当前宿主的 [Application]
-     * @return [Application] or null
-     */
-    internal val currentApplication
-        get() = ActivityThreadClass.resolve()
-            .optional(silent = true)
-            .firstMethodOrNull { name = "currentApplication" }
-            ?.invoke<Application>()
-
-    /**
-     * 获取当前宿主的包名
-     * @return [String]
-     */
-    internal val currentPackageName get() = ModuleUtils.packageName
-
-    /** [Activity] 代理是否已经注册 */
-    private var isActivityProxyRegistered = false
-
-    /**
-     * 当前环境中使用的 [ClassLoader]
-     *
-     * 装载位于宿主环境与模块环境时均使用当前 DEX 内的 [ClassLoader]
-     * @return [ClassLoader]
-     * @throws IllegalStateException 如果 [ClassLoader] 为空
-     */
-    internal val baseClassLoader get() = classOf<ModuleUtils>().classLoader ?: error("Operating system not supported")
-
-    val ActivityThreadClass by lazyClass("android.app.ActivityThread")
-    private val ContextImplClass by lazyClass("android.app.ContextImpl")
-    private val ActivityManagerNativeClass by lazyClass("android.app.ActivityManagerNative")
-    private val SingletonClass by lazyClass("android.util.Singleton")
-    private val IActivityManagerClass by lazyClass("android.app.IActivityManager")
-    private val ActivityTaskManagerClass by lazyClassOrNull("android.app.ActivityTaskManager")
-    private val IActivityTaskManagerClass by lazyClass("android.app.IActivityTaskManager")
-
-    internal fun registerModuleAppActivities(context: Context, proxy: Any?) {
-        if (isActivityProxyRegistered) return
-
-        runCatching {
-            ActivityProxyConfig.apply {
-                proxyIntentName = "${ModuleUtils.modulePackageName}.ACTIVITY_PROXY_INTENT"
-                proxyClassName = proxy?.let {
-                    when (it) {
-                        is String, is CharSequence -> it.toString()
-                        is Class<*> -> it.name
-                        else -> error("This proxy [$it] type is not allowed")
-                    }
-                }?.takeIf { it.isNotBlank() } ?: context.packageManager?.runCatching {
-                    @SuppressLint("QueryPermissionsNeeded")
-                    queryIntentActivities(
-                        getLaunchIntentForPackage(context.packageName)!!,
-                        0
-                    ).first().activityInfo.name
-                }?.getOrNull() ?: ""
-                val checkIsActivity = proxyClassName.toClassOrNull(context.classLoader)
-                    ?.resolve()?.optional(silent = true)
-                    ?.firstMethodOrNull {
-                        name = "setIntent"
-                        parameters(Intent::class)
-                        superclass()
-                    } != null
-                if (!checkIsActivity) {
-                    if (proxyClassName.isBlank()) error("Cound not got launch intent for package \"${context.packageName}\"")
-                    else error("Could not found \"$proxyClassName\" or Class is not a type of Activity")
-                }
-
-                val sCurrentActivityThread = setInstrumentation()
-
-                val mH = sCurrentActivityThread.asResolver()
-                    .optional(silent = true)
-                    .firstFieldOrNull { name = "mH" }
-                    ?.get<Handler>() ?: error("Could not found mH in ActivityThread")
-                val mCallbackResolver = Handler::class.resolve()
-                    .optional(silent = true)
-                    .firstFieldOrNull { name = "mCallback" }
-                    ?.of(mH)
-                val mCallback = mCallbackResolver?.get<Handler.Callback>()
-                if (mCallback != null) {
-                    if (mCallback.javaClass.name != HandlerDelegateImpl.wrapperClassName)
-                        mCallbackResolver.set(HandlerDelegateImpl.createWrapper(mCallback))
-                } else mCallbackResolver?.set(HandlerDelegateImpl.createWrapper())
-
-                /** Patched [ActivityManager] */
-                val gDefault = ActivityManagerNativeClass.resolve()
-                    .optional(silent = true)
-                    .firstFieldOrNull { name = "gDefault" }
-                    ?.get()
-                    ?: ActivityManager::class.resolve()
-                        .optional(silent = true)
-                        .firstFieldOrNull {
-                            name = "IActivityManagerSingleton"
-                        }?.get()
-                val mInstanceResolver = SingletonClass.resolve()
-                    .optional(silent = true)
-                    .firstFieldOrNull { name = "mInstance" }
-                    ?.of(gDefault)
-                val mInstance = mInstanceResolver?.get()
-                mInstance?.let {
-                    mInstanceResolver.set(
-                        IActivityManagerProxyImpl.createWrapper(
-                            IActivityManagerClass,
-                            it
-                        )
-                    )
-                }
-                val singleton = ActivityTaskManagerClass?.resolve()
-                    ?.optional(silent = true)
-                    ?.firstFieldOrNull { name = "IActivityTaskManagerSingleton" }
-                    ?.get()
-                SingletonClass.resolve()
-                    .optional(silent = true)
-                    .firstMethodOrNull { name = "get" }
-                    ?.of(singleton)
-                    ?.invokeQuietly()
-                val mInstanceResolver2 = mInstanceResolver?.copy()?.of(singleton)
-                val mInstance2 = mInstanceResolver2?.get()
-                mInstance2?.let {
-                    mInstanceResolver2.set(
-                        IActivityManagerProxyImpl.createWrapper(
-                            IActivityTaskManagerClass,
-                            it
-                        )
-                    )
-                }
-                isActivityProxyRegistered = true
-            }
-        }.onFailure { Log.error("registerModuleAppActivities",it) }
-    }
-
-    internal fun setInstrumentation(): Any {
-        val sCurrentActivityThread = ActivityThreadClass.resolve()
-            .optional(silent = true)
-            .firstFieldOrNull { name = "sCurrentActivityThread" }
-            ?.get()
-
-        val instrumentation = sCurrentActivityThread?.asResolver()
-            ?.optional(silent = true)
-            ?.firstMethodOrNull { name = "getInstrumentation" }
-            ?.invoke<Instrumentation>()
-            ?: error("Could not found Instrumentation in ActivityThread")
-
-        sCurrentActivityThread.asResolver()
-            .optional()
-            .firstFieldOrNull { name = "mInstrumentation" }
-            ?.set(InstrumentationDelegate.wrapper(instrumentation))
-            ?: error("Could not set mInstrumentation in ActivityThread")
-
-        return sCurrentActivityThread
-    }
+    private val ActivityThreadClass by lazyClass("android.app.ActivityThread")
 
     /** [Application.attach] 回调是否已记录过日志 */
     private val attachCallbackLogged = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -231,44 +69,29 @@ internal object AppParasitics {
     /** 全局框架生命周期 hook 只安装一次，避免 LoadedApk 二次更新导致重复挂钩。 */
     private val lifecycleRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** 已注入模块资源的 Resources 实例 */
-    private val injectedResources = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Resources, Boolean>())
-
-    private var isSetImplHooked = false
-
-    /** Verify actual availability; host Resources/AssetManager instances can change at runtime. */
-    internal fun injectModuleAppResources(hostResources: Resources) {
-        runCatching { ensureModuleAppResources(hostResources) }
-            .onFailure { Log.error("Failed to inject module resources into [$hostResources]", it) }
-    }
-
-    internal fun ensureModuleAppResources(hostResources: Resources) {
-        synchronized(hostResources) {
-            ensureModuleResource(
-                isReadable = {
+    /**
+     * 配置模块 Activity 与资源注入：资源 APK 路径、资源可用性判定，以及宿主 Activity 创建前派发生命周期回调。
+     *
+     * 只需在进入宿主时调用一次，之后 [ModuleActivities.register] / 资源注入才会生效。
+     */
+    internal fun initModuleActivities() {
+        ModuleActivities.init(
+            ModuleActivities.Config(
+                moduleApkPath = { ModuleUtils.moduleAppFilePath },
+                isResourcesReady = { resources ->
                     runCatching {
-                        hostResources.getColor(R.color.qqz_primary, null)
-                        hostResources.getResourceName(R.style.Theme_AppDefault)
+                        resources.getColor(R.color.qqz_primary, null)
+                        resources.getResourceName(R.style.Theme_AppDefault)
                     }.isSuccess
                 },
-                attach = {
-                    val path = ModuleUtils.moduleAppFilePath
-                    check(java.io.File(path).let { it.isFile && it.canRead() }) {
-                        "无法读取模块资源 APK：$path"
-                    }
-                    val cookie = hostResources.assets.asResolver().firstMethod {
-                        name = "addAssetPath"
-                        parameters(String::class)
-                    }.invoke<Int>(path) ?: 0
-                    if (cookie > 0) Log.info("已加载模块资源: cookie=$cookie Resources@${System.identityHashCode(hostResources)}")
-                    cookie
-                },
+                beforeActivityCreate = ::dispatchBeforeActivityCreate,
             )
-        }
+        )
     }
 
+
     /**
-     * 在宿主 Activity 创建入口（[InstrumentationDelegate.callActivityOnCreate]）转发给宿主原始实现之前，
+     * 在宿主 Activity 创建入口（`ModuleActivities` 的 Instrumentation 包装 `callActivityOnCreate`）转发给宿主原始实现之前，
      * 派发所有 [AppLifecycleActor.beforeActivityCreateCallback]。
      *
      * 这里是普通 Java 子类的直接方法调用，不是框架 Instrumentation 的 HookTransformer，

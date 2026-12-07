@@ -5,7 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import com.qm.qqzygisk.R
-import com.qm.qqzygisk.hook.parasitic.activity.proxy.ModuleActivity
+import io.github.nightstars1.hookbridge.activity.ModuleActivity
 
 abstract class BaseActivity : ComponentActivity(), ModuleActivity {
 

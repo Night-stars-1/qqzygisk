@@ -15,7 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import com.qm.qqzygisk.hook.utils.HookSettings
-import com.qm.qqzygisk.hook.utils.injectModuleAppResources
+import io.github.nightstars1.hookbridge.activity.injectModuleAppResources
 import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals

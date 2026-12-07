@@ -2,11 +2,9 @@ package com.qm.qqzygisk.hook.utils
 
 import android.content.Context
 import android.content.Intent
-import android.content.res.Resources
 import com.highcapable.kavaref.KavaRef.Companion.asResolver
 import com.qm.qqzygisk.ui.activity.SettingActivity
 import com.qm.qqzygisk.hook.parasitic.AppLifecycle
-import com.qm.qqzygisk.hook.parasitic.AppParasitics
 
 fun Any.set(key: String, value: Any?) {
     asResolver()
@@ -36,13 +34,6 @@ internal inline fun <reified T> Array<out T>.value() = if (isNotEmpty()) {
     forEach { value += "$it, " }
     "[${value.trim().let { it.substring(0, it.lastIndex) }}]"
 } else "[]"
-
-/** 通过指定Activity注册新的模块Activity界面 */
-fun Context.registerModuleAppActivities(proxy: Any? = null) = AppParasitics.registerModuleAppActivities(context = this, proxy)
-
-fun Context.injectModuleAppResources() = resources?.injectModuleAppResources()
-
-fun Resources.injectModuleAppResources() = AppParasitics.injectModuleAppResources(hostResources = this)
 
 /**
  * 监听当前 Hook APP 生命周期装载事件

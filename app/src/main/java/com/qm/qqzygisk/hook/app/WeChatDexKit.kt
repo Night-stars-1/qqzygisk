@@ -23,7 +23,7 @@ import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.ModuleUtils
-import com.qm.qqzygisk.hook.utils.injectModuleAppResources
+import io.github.nightstars1.hookbridge.activity.injectModuleAppResources
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.FieldData

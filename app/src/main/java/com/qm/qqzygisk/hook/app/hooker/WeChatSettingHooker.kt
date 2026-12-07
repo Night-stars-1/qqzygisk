@@ -12,7 +12,7 @@ import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.registerModuleAppActivities
+import io.github.nightstars1.hookbridge.activity.registerModuleAppActivities
 import com.qm.qqzygisk.hook.utils.startModuleSettings
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method

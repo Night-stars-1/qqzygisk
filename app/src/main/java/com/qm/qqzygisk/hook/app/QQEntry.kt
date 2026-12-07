@@ -28,12 +28,12 @@ import com.qm.qqzygisk.hook.app.host.HostRuntime
 import com.qm.qqzygisk.hook.app.host.QQHostBridge
 import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
-import com.qm.qqzygisk.hook.parasitic.AppParasitics.setInstrumentation
+import io.github.nightstars1.hookbridge.activity.ModuleActivities
+import io.github.nightstars1.hookbridge.activity.registerModuleAppActivities
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.ModuleUtils
 import com.qm.qqzygisk.hook.utils.onAppLifecycle
-import com.qm.qqzygisk.hook.utils.registerModuleAppActivities
 import java.util.concurrent.atomic.AtomicBoolean
 
 object QQEntry {
@@ -88,7 +88,7 @@ object QQEntry {
             .firstMethod { name = "hookInstrumentation" }
             .hook {
                 after {
-                    setInstrumentation()
+                    ModuleActivities.installInstrumentation()
                 }
             }
 
@@ -153,7 +153,7 @@ object QQEntry {
     /**
      * 宿主自己的 Activity 走到创建入口时安装依赖宿主资源的 hook。
      *
-     * 该回调由 [InstrumentationDelegate] 在转发宿主原始 `callActivityOnCreate` 之前直接派发
+     * 该回调由 hookbridge-activity 的 Instrumentation 包装在转发宿主原始 `callActivityOnCreate` 之前直接派发
      * （不是框架 Instrumentation 的 HookTransformer），因此依赖宿主 UI 的安装在首个 Activity
      * （含通知进入的聊天）方法体执行前同步完成。
      *

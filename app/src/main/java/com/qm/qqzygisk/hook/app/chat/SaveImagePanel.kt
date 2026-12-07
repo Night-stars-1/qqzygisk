@@ -47,7 +47,7 @@ import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.utils.AnimatedImageLoader
 import com.qm.qqzygisk.hook.utils.ImageDownloader
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.injectModuleAppResources
+import io.github.nightstars1.hookbridge.activity.injectModuleAppResources
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap

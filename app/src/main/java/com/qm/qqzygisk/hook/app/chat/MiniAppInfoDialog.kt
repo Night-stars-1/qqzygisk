@@ -20,7 +20,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.qm.qqzygisk.R
-import com.qm.qqzygisk.hook.utils.injectModuleAppResources
+import io.github.nightstars1.hookbridge.activity.injectModuleAppResources
 
 /**
  * 小程序卡片信息弹窗：概览与格式化 JSON 共用同一个对话框、同一份内容，切换不叠层。

@@ -8,9 +8,9 @@ import android.widget.Toast
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import java.lang.reflect.Method
 import io.github.nightstars1.hookbridge.hook
-import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.registerModuleAppActivities
+import io.github.nightstars1.hookbridge.activity.ModuleActivities
+import io.github.nightstars1.hookbridge.activity.registerModuleAppActivities
 import com.qm.qqzygisk.hook.utils.startModuleSettings
 
 internal object DouyinSettingHooker {
@@ -64,7 +64,7 @@ internal object DouyinSettingHooker {
             row.minimumHeight = (56 * activity.resources.displayMetrics.density).toInt()
             row.setOnClickListener {
                 runCatching {
-                    AppParasitics.ensureModuleAppResources(activity.resources)
+                    ModuleActivities.ensureResources(activity.resources)
                     val proxy = Class.forName("com.ss.android.ugc.aweme.setting.ui.AboutActivity", false, appClassLoader)
                     activity.registerModuleAppActivities(proxy)
                     activity.startModuleSettings()

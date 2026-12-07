@@ -27,6 +27,7 @@ dependencyResolutionManagement {
 rootProject.name = "qqzygisk"
 include(":app")
 include(":hookbridge")
+include(":hookbridge:activity")
 // AndroidVMTools / ZygoteLoader 已发布到 Maven Central；这里改用子模块源码，未发布的改动也能立即生效。
 includeBuild("AndroidVMTools") {
     dependencySubstitution {

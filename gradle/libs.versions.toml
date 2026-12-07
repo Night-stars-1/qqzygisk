@@ -41,6 +41,7 @@ material-components = { group = "com.google.android.material", name = "material"
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-tables = { module = "io.noties.markwon:ext-tables", version.ref = "markwon" }
 dexkit = { module = "org.luckypray:dexkit", version.ref = "dexkit" }
+junit = { module = "junit:junit", version = "4.13.2" }
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }

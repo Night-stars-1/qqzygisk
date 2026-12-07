@@ -176,6 +176,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.r8.annotations)
     implementation(project(":hookbridge"))
+    implementation(project(":hookbridge:activity"))
     implementation(libs.androidvmtools)
     implementation(libs.zygote.runtime)
     implementation(libs.kavaref.core)

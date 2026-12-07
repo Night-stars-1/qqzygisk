@@ -17,6 +17,7 @@ import io.github.nightstars1.hookbridge.MethodCall
 import io.github.nightstars1.hookbridge.hook
 import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
+import io.github.nightstars1.hookbridge.activity.ModuleActivities
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.get
@@ -101,7 +102,7 @@ object EmoticonPanelHooker : BaseHooker() {
         if (providers.none { it is LocalDocumentEmoticonProvider && it.uniqueId() == id.providerId }) return
         val context = AppParasitics.appContext ?: return
         val state = historyTabIconState ?: run {
-            AppParasitics.ensureModuleAppResources(context.resources)
+            ModuleActivities.ensureResources(context.resources)
             context.getDrawable(R.drawable.ic_history)?.constantState
                 ?.also { historyTabIconState = it }
         } ?: return

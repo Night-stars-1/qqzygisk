@@ -7,7 +7,7 @@ import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.utils.Log
-import com.qm.qqzygisk.hook.utils.injectModuleAppResources
+import io.github.nightstars1.hookbridge.activity.injectModuleAppResources
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
