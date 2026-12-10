@@ -1,7 +1,12 @@
 # 安装可热重载载荷，并为每个宿主放置资源注入用的模块 APK。
 # 由 ZygoteLoader 生成的 customize.sh 在 90-restore-module-permission.sh 之后执行。
 
-PAYLOAD_DIR="/data/adb/qqzygisk"
+# 与 module.prop 的 dir=（zygisk { dir = ... }）保持一致：ZygoteLoader 运行时从 /data/<dir> 加载载荷
+PAYLOAD_REL="$(grep_prop dir "$MODPATH/module.prop")"
+case "$PAYLOAD_REL" in
+  ""|/*|*..*) abort "! Invalid dir in module.prop: '$PAYLOAD_REL'" ;;
+esac
+PAYLOAD_DIR="/data/$PAYLOAD_REL"
 PAYLOAD_NEXT="${PAYLOAD_DIR}.new"
 PAYLOAD_OLD="${PAYLOAD_DIR}.old"
 
