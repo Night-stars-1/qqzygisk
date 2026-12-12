@@ -19,6 +19,8 @@ zygisk {
     updateJson = "https://raw.githubusercontent.com/Night-stars-1/qqzygisk/master/update.json"
     // 安装脚本把 APK 复制到各宿主私有目录，供 Zygisk 模式注入模块资源
     includeModuleApk = true
+    // KernelSU v3.3.2+：Zygisk 库未变时免重启替换模块目录（WebUI 立即更新），否则照常重启后生效
+    hotInstall = true
     moduleFiles("customize.d", "src/magisk/customize.d")
     moduleFiles("", "src/magisk/uninstall.sh")
 }
