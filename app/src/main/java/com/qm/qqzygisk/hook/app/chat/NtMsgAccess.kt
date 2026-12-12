@@ -1,7 +1,6 @@
 package com.qm.qqzygisk.hook.app.chat
 
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
-import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -18,12 +17,22 @@ internal object NtMsgAccess {
     const val CHAT_TYPE_C2C = 1
     const val CHAT_TYPE_GROUP = 2
 
+    /** `MsgConstant.KCHATTYPETEMPC2CFROMGROUP`：从群成员发起的临时会话，撤回走私聊撤回通知（528/138）。 */
+    const val CHAT_TYPE_TEMP_C2C_FROM_GROUP = 100
+
+    /** 一对一会话：好友私聊与群临时会话共用私聊撤回通知，peer 都是对方 uid。 */
+    fun isOneToOne(chatType: Int): Boolean = chatType == CHAT_TYPE_C2C || chatType == CHAT_TYPE_TEMP_C2C_FROM_GROUP
+
+    fun isSupportedChat(chatType: Int): Boolean = isOneToOne(chatType) || chatType == CHAT_TYPE_GROUP
+
     const val MSG_SERVICE = "com.tencent.qqnt.msg.api.IMsgService"
     const val Q_ROUTE = "com.tencent.mobileqq.qroute.QRoute"
 
     /** QAuxiliary: io.github.qauxv.bridge.ntapi.RelationNTUinAndUidApi */
     private const val UIN_UID_API = "com.tencent.relation.common.api.IRelationNTUinAndUidApi"
     private const val KERNEL_SERVICE = "com.tencent.qqnt.kernel.api.IKernelService"
+    private const val CONTACT = "com.tencent.qqnt.kernelpublic.nativeinterface.Contact"
+    const val JSON_GRAY_ELEMENT = "com.tencent.qqnt.kernelpublic.nativeinterface.JsonGrayElement"
 
     /** com.tencent.qqnt.troopmemberlist.ITroopMemberListRepoApi */
     private const val TROOP_MEMBER_API = "com.tencent.qqnt.troopmemberlist.ITroopMemberListRepoApi"
@@ -32,68 +41,12 @@ internal object NtMsgAccess {
     private const val TROOP_MEMBER_FROM = "anti_revoke_tip"
     private const val TROOP_MEMBER_TIMEOUT_MS = 500L
 
-    val kernelMsgServices =
-        arrayOf(
-            "com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService",
-            "com.tencent.qqnt.kernel.api.IKernelMsgService",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.IKernelMsgService",
-            "com.tencent.qqnt.msg.api.IKernelMsgService",
-        )
-    val kernelMsgServiceProxies =
-        arrayOf(
-            "com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService\$CppProxy",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.IKernelMsgService\$CppProxy",
-        )
-    val sessionProxies =
-        arrayOf(
-            "com.tencent.qqnt.kernel.nativeinterface.IQQNTWrapperSession\$CppProxy",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.IQQNTWrapperSession\$CppProxy",
-        )
-    val msgRespHandlers =
-        arrayOf(
-            "mqq.app.msghandle.MsgRespHandler",
-        )
-    val knownMsfDispatcherClasses =
-        arrayOf(
-            "mqq.app.msghandle.MSFRespHandleTask",
-            "com.tencent.mobileqq.msf.sdk.MsfRespHandleUtil",
-            "mqq.app.MainService\$1",
-            "mqq.app.MainService\$2",
-            "com.tencent.mobileqq.servlet.PushServlet",
-            "com.tencent.qqnt.kernel.msf.KMsgServlet",
-            "com.tencent.qqnt.kernel.msf.KMsgServlet\$a",
-            "com.tencent.qqnt.kernel.msf.KernelServlet",
-            "com.tencent.qqnt.kernel.msf.c",
-            "com.tencent.mobileqq.injector.u",
-        )
-    val messageFacades =
-        arrayOf(
-            "com.tencent.mobileqq.msg.api.impl.MessageFacadeImpl",
-            "com.tencent.mobileqq.app.QQMessageFacade",
-            "com.tencent.imcore.message.QQMessageFacade",
-        )
-    val contactTypes =
-        arrayOf(
-            "com.tencent.qqnt.kernel.nativeinterface.Contact",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.Contact",
-        )
-    val jsonGrayElements =
-        arrayOf(
-            "com.tencent.qqnt.kernel.nativeinterface.JsonGrayElement",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.JsonGrayElement",
-        )
-
     private class MethodHolder(val method: Method?)
     private class FieldHolder(val field: Field?)
 
     /** 按 `Class` 身份缓存，避免切换 ClassLoader 后复用旧副本；使用非空 holder 避免 `ConcurrentHashMap` 写入 null 抛 NPE。 */
     private val noArgMethodCache = ConcurrentHashMap<String, MethodHolder>()
-    private val singleArgMethodCache = ConcurrentHashMap<String, MethodHolder>()
     private val fieldCache = ConcurrentHashMap<String, FieldHolder>()
-
-    /** 绑定当前账号 uin 的 uid 缓存，切号后 uin 变化自动失效，不再永久停留在旧账号。 */
-    @Volatile
-    private var cachedSelfIdentity: Pair<String, String>? = null
 
     @Volatile
     private var troopMemberWarned = false
@@ -113,8 +66,6 @@ internal object NtMsgAccess {
         }
         return System.currentTimeMillis()
     }
-
-    fun loadFirst(vararg names: String): Class<*>? = names.firstNotNullOfOrNull { loadClass(it) }
 
     fun qRouteApi(apiType: Class<*>): Any? {
         val qRoute = loadClass(Q_ROUTE) ?: return null
@@ -151,7 +102,7 @@ internal object NtMsgAccess {
         peerUid: String,
         guildId: String = "",
     ): Any? {
-        val type = loadFirst(*contactTypes) ?: return null
+        val type = loadClass(CONTACT) ?: return null
         val ctor =
             type.declaredConstructors.firstOrNull { candidate ->
                 candidate.parameterTypes.contentEquals(
@@ -195,10 +146,6 @@ internal object NtMsgAccess {
                 }
             }
         }
-        kernelMsgServices.forEach { name ->
-            val type = loadClass(name) ?: return@forEach
-            qRouteApi(type)?.let { return it }
-        }
         return loadClass(MSG_SERVICE)?.let { qRouteApi(it) }
     }
 
@@ -209,54 +156,6 @@ internal object NtMsgAccess {
                 asString(invokeNoArg(runtime, name))?.trim()?.takeIf { it.isNotEmpty() && it != "0" && it != "-1" }
             }.orEmpty()
     }
-
-    /** The `u_xxx` uid of the logged in account, needed to tell self revokes apart. */
-    fun selfUid(): String {
-        val uin = runCatching { selfUin() }.getOrDefault("")
-        if (uin.isNotEmpty()) {
-            cachedSelfIdentity?.takeIf { it.first == uin }?.let { return it.second }
-        }
-        val runtime = runCatching { currentRuntime() }.getOrNull()
-        val direct =
-            runtime?.let {
-                listOf("getCurrentUid", "getCurrentAccountUid", "getSelfUid", "getCurrentUidFromSp")
-                    .firstNotNullOfOrNull { name -> asString(invokeNoArg(it, name)) }
-            }
-        if (isUid(direct)) {
-            cacheAndPersistSelfUid(uin, direct!!)
-            return direct
-        }
-        if (uin.isNotEmpty()) {
-            val converted = runCatching { uidFromUin(uin) }.getOrNull()
-            if (isUid(converted)) {
-                cacheAndPersistSelfUid(uin, converted!!)
-                return converted
-            }
-            val persisted = runCatching {
-                HookSettings.getString(selfUidSettingKey(uin), "")
-            }.getOrNull()
-            if (isUid(persisted)) {
-                cachedSelfIdentity = uin to persisted!!
-                return persisted
-            }
-        }
-        return ""
-    }
-
-    private fun selfUidSettingKey(uin: String): String = "anti_revoke_self_uid_$uin"
-
-    private fun cacheAndPersistSelfUid(uin: String, uid: String) {
-        if (uin.isEmpty()) return
-        cachedSelfIdentity = uin to uid
-        runCatching {
-            val key = selfUidSettingKey(uin)
-            if (HookSettings.getString(key, "") != uid) {
-                HookSettings.setString(key, uid)
-            }
-        }
-    }
-
-    fun uidFromUin(uin: String): String? = convertUinUid("getUidFromUin", uin)
 
     fun uinFromUid(uid: String): String? = convertUinUid("getUinFromUid", uid)
 
@@ -354,73 +253,12 @@ internal object NtMsgAccess {
 
     fun isUid(value: String?): Boolean = value != null && value.startsWith("u_") && value.length >= 8
 
-    fun selfIds(): Set<String> {
-        val ids = LinkedHashSet<String>()
-        selfUin().takeIf { it.isNotEmpty() }?.let { ids.add(it) }
-        selfUid().takeIf { it.isNotEmpty() }?.let { ids.add(it) }
-        return ids
-    }
-
-    fun isSelfId(
-        value: String,
-        ids: Set<String> = selfIds(),
-    ): Boolean = value.isNotEmpty() && ids.isNotEmpty() && value in ids
-
-    /** Maps legacy `istroop` onto NT chat types when `chatType` is absent. */
-    fun normalizedChatType(item: Any): Int {
-        val type = asInt(read(item, "getChatType", "chatType")) ?: -1
-        if (type == CHAT_TYPE_C2C || type == CHAT_TYPE_GROUP) return type
-        return when (asInt(read(item, "getIstroop", "istroop"))) {
-            0 -> CHAT_TYPE_C2C
-            1 -> CHAT_TYPE_GROUP
-            else -> type
-        }
-    }
-
-    fun revokeNotifyOperator(item: Any): String =
-        asString(
-            read(
-                item,
-                "getFromUin",
-                "fromUin",
-                "getFromUid",
-                "fromUid",
-                "getOperatorUid",
-                "operatorUid",
-            ),
-        ).orEmpty()
-
-    /** True when the object carries a message element list, i.e. it is a record, not a revoke notice. */
-    fun hasElements(item: Any): Boolean = read(item, "getElements", "elements", "mElements") is List<*>
-
     fun invokeNoArg(
         target: Any,
         name: String,
     ): Any? {
         val method = findNoArgMethod(target.javaClass, name) ?: return null
         return runCatching { method.invoke(target) }.getOrNull()
-    }
-
-    fun invokeSingleArg(
-        target: Any,
-        name: String,
-        paramType: Class<*>,
-        arg: Any?,
-    ): Boolean {
-        val method = findSingleArgMethod(target.javaClass, name, paramType) ?: return false
-        return runCatching { method.invoke(target, arg) }.isSuccess
-    }
-
-    fun writeField(
-        target: Any,
-        name: String,
-        value: Any?,
-    ): Boolean {
-        val field = findField(target.javaClass, name) ?: return false
-        return runCatching {
-            field.set(target, value)
-            true
-        }.getOrDefault(false)
     }
 
     fun read(
@@ -491,26 +329,6 @@ internal object NtMsgAccess {
                 generateSequence(type) { it.superclass }
                     .flatMap { it.declaredMethods.asSequence() }
                     .firstOrNull { it.name == name && it.parameterTypes.isEmpty() }
-                    ?.apply { isAccessible = true }
-            MethodHolder(method)
-        }.method
-    }
-
-    private fun findSingleArgMethod(
-        type: Class<*>,
-        name: String,
-        paramType: Class<*>,
-    ): Method? {
-        val key = typeIdentityKey(type, "$name(${paramType.name})")
-        return singleArgMethodCache.computeIfAbsent(key) {
-            val method =
-                generateSequence(type) { it.superclass }
-                    .flatMap { it.declaredMethods.asSequence() }
-                    .firstOrNull {
-                        it.name == name &&
-                            it.parameterTypes.size == 1 &&
-                            it.parameterTypes[0].isAssignableFrom(paramType)
-                    }
                     ?.apply { isAccessible = true }
             MethodHolder(method)
         }.method

@@ -4,28 +4,19 @@ import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
 import com.qm.qqzygisk.hook.app.chat.RevokeMessageLookup
 import com.qm.qqzygisk.hook.app.chat.RevokePushParser
 import com.qm.qqzygisk.hook.app.chat.RevokeTip
-import io.github.nightstars1.hookbridge.HookDeoptimizer
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 防撤回关键可靠性修复的回归测试：
- * - 反射缓存查询不存在字段/方法时不触发 ConcurrentHashMap 空值 NPE；
- * - 成员去重键区分 ClassLoader，避免宿主替换 ClassLoader 后跳过重装；
- * - 已知 selfUid 时绝不因本机刚撤回其他消息而误放行对方撤回；未知 selfUid 时仅按会话精确兜底。
+ * 防撤回可靠性回归：
+ * - 反射缓存查询不存在的字段/方法时不触发 ConcurrentHashMap 空值 NPE；
+ * - 已知本机 uid 时只放行本人撤回，机器人等无操作者的撤回照常拦截；
+ * - 灰条按记录跳过已标记的撤回，漫游拉取只为本机存在的原消息插提示。
  */
 class AntiRevokeReliabilityTest {
-
-    @After
-    fun tearDown() {
-        AntiRevokeHooker.clearLocalRecallState()
-    }
-
     private class SampleTarget {
         @Suppress("unused")
         val existingField: String = "ok"
@@ -47,134 +38,14 @@ class AntiRevokeReliabilityTest {
     }
 
     @Test
-    fun `HookDeoptimizer memberKey distinguishes identical signatures across distinct ClassLoaders`() {
-        val bytes = SampleTarget::class.java.classLoader!!
-            .getResourceAsStream(SampleTarget::class.java.name.replace('.', '/') + ".class")!!
-            .use { it.readBytes() }
-
-        class IsolatedLoader : ClassLoader(null) {
-            fun define(name: String, data: ByteArray): Class<*> = defineClass(name, data, 0, data.size)
-        }
-
-        val loaderA = IsolatedLoader()
-        val loaderB = IsolatedLoader()
-        val classA = loaderA.define(SampleTarget::class.java.name, bytes)
-        val classB = loaderB.define(SampleTarget::class.java.name, bytes)
-        val methodA = classA.getDeclaredMethod("existingMethod")
-        val methodB = classB.getDeclaredMethod("existingMethod")
-
-        // 旧实现仅用 toGenericString() 会将两者判为同一方法，导致 ClassLoader 切换后漏挂 hook
-        assertEquals(methodA.toGenericString(), methodB.toGenericString())
-        assertNotEquals(HookDeoptimizer.memberKey(methodA), HookDeoptimizer.memberKey(methodB))
-
-        // 已标记为 hook 目标的方法绝不会被 deoptimize 冲掉入口
-        HookDeoptimizer.markHooked(methodA)
-        assertTrue(HookDeoptimizer.isHooked(methodA))
-        assertFalse(HookDeoptimizer.isHooked(methodB))
-        assertFalse(HookDeoptimizer.deoptimize(methodA))
-    }
-
-    @Test
-    fun `shouldPassOwnRecall never lets peer recalls through when selfUid is known even after local recall`() {
+    fun `known self uid passes only own recalls while operator-less recalls stay intercepted`() {
         val self = "u_self12345"
-        val peer = "u_other1234"
-        val now = 1_000_000L
-
-        AntiRevokeHooker.recordLocalRecallPeer("123456", now)
-
-        val peerGroupRecall = RevokePushParser.RecallPush(
-            kind = RevokePushParser.Kind.GROUP,
-            chatType = NtMsgAccess.CHAT_TYPE_GROUP,
-            operatorUid = peer,
-            peerCandidates = listOf("123456"),
-            fingerprint = "fp-1",
-            messageSeqs = listOf(10L),
-        )
-        val ownGroupRecall = peerGroupRecall.copy(operatorUid = self)
-
-        // 即使刚刚在同一个群自己撤回过消息，只要能确定 selfUid，对方撤回也绝不放行
-        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(peerGroupRecall, self, now + 500L))
-        assertTrue(AntiRevokeHooker.shouldPassOwnRecall(ownGroupRecall, self, now + 500L))
-
-        // runtime selfUid 为空但包内携带 packetSelfUid（如 C2C routing_head.to_uid）时同样严格判定
-        val peerC2cWithPacketSelf = RevokePushParser.RecallPush(
-            kind = RevokePushParser.Kind.C2C,
-            chatType = NtMsgAccess.CHAT_TYPE_C2C,
-            operatorUid = peer,
-            peerCandidates = listOf(peer),
-            fingerprint = "fp-2",
-            messageSeqs = listOf(11L),
-            packetSelfUid = self,
-        )
-        AntiRevokeHooker.recordLocalRecallPeer(peer, now)
-        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(peerC2cWithPacketSelf, "", now + 500L))
-        assertTrue(AntiRevokeHooker.shouldPassOwnRecall(peerC2cWithPacketSelf.copy(operatorUid = self), "", now + 500L))
-    }
-
-    @Test
-    fun `when selfUid is unavailable local recall window only matches the same conversation`() {
-        val now = 2_000_000L
-        AntiRevokeHooker.recordLocalRecallPeer("111111", now)
-
-        val sameGroup = RevokePushParser.RecallPush(
-            kind = RevokePushParser.Kind.GROUP,
-            chatType = NtMsgAccess.CHAT_TYPE_GROUP,
-            operatorUid = "u_someone123",
-            peerCandidates = listOf("111111"),
-            fingerprint = "fp-same",
-            messageSeqs = listOf(20L),
-        )
-        val otherGroup = sameGroup.copy(peerCandidates = listOf("222222"), fingerprint = "fp-other")
-
-        assertTrue(AntiRevokeHooker.shouldPassOwnRecall(sameGroup, "", now + 1_000L))
-        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(otherGroup, "", now + 1_000L))
-        // 超出时间窗口后不再放行
-        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(sameGroup, "", now + 10_000L))
-    }
-
-    private class FakeFromServiceMsg
-    private class FakeToServiceMsg
-    private class FakeMsfMessagePair(
-        @Suppress("unused") val toServiceMsg: FakeToServiceMsg?,
-        @Suppress("unused") val fromServiceMsg: FakeFromServiceMsg,
-    )
-
-    @Test
-    fun `extractServiceMessages unwraps QQ 9x 4-arg MsfMessagePair as well as 1-arg wrapper and direct args`() {
-        val from = FakeFromServiceMsg()
-        val to = FakeToServiceMsg()
-        val pushPair = FakeMsfMessagePair(null, from)
-        val replyPair = FakeMsfMessagePair(to, from)
-
-        // QQ 9.3.90 实际签名: dispatchRespMsg(MobileQQ, MsfMessagePair, MsfRespHandleUtil, MsfServiceSdk)
-        val extractedPush = AntiRevokeHooker.extractServiceMessages(arrayOf("mobileQQ", pushPair, "respUtil", "msfSdk"))
-        assertEquals(from, extractedPush?.fromServiceMsg)
-        assertNull(extractedPush?.toServiceMsg)
-
-        val extractedReply = AntiRevokeHooker.extractServiceMessages(arrayOf("mobileQQ", replyPair, "respUtil", "msfSdk"))
-        assertEquals(from, extractedReply?.fromServiceMsg)
-        assertEquals(to, extractedReply?.toServiceMsg)
-
-        // 单参包装与直接传参兼容形态
-        val extractedSingle = AntiRevokeHooker.extractServiceMessages(arrayOf(pushPair))
-        assertEquals(from, extractedSingle?.fromServiceMsg)
-        val extractedDirect = AntiRevokeHooker.extractServiceMessages(arrayOf(to, from))
-        assertEquals(from, extractedDirect?.fromServiceMsg)
-        assertEquals(to, extractedDirect?.toServiceMsg)
-    }
-
-    @Test
-    fun `shouldPassOwnRecall never treats empty-operator group recall as own recall when selfUid is known`() {
-        val self = "u_self12345"
-        val botRecall = RevokePushParser.RecallPush(
-            kind = RevokePushParser.Kind.GROUP,
-            chatType = NtMsgAccess.CHAT_TYPE_GROUP,
-            operatorUid = "",
-            peerCandidates = listOf("123456"),
-            fingerprint = "fp-bot",
-            messageSeqs = listOf(99L),
-        )
-        assertFalse(AntiRevokeHooker.shouldPassOwnRecall(botRecall, self))
+        val peer = RevokePushParser.RecallPush(RevokePushParser.Kind.GROUP, "u_other1234", "123456", listOf(10L), "fp")
+        assertTrue(RevokePushParser.isPeerRecall(peer, self))
+        assertFalse(RevokePushParser.isPeerRecall(peer.copy(operatorUid = self), self))
+        assertTrue(RevokePushParser.isPeerRecall(peer.copy(operatorUid = ""), self))
+        // 本机 uid 未知时宁可多拦，自己的撤回也按对方撤回处理。
+        assertTrue(RevokePushParser.isPeerRecall(peer.copy(operatorUid = self), ""))
     }
 
     @Test
@@ -183,31 +54,73 @@ class AntiRevokeReliabilityTest {
         val lookedUp = mutableListOf<Long?>()
         val inserted = mutableListOf<Long?>()
         val marked = mutableListOf<Long>()
+        val handled = mutableListOf<Long?>()
 
         val resolved = RevokeTip.processCandidate(
             pending = pending,
+            chatType = NtMsgAccess.CHAT_TYPE_GROUP,
             sameAccount = { true },
             lookup = { seq ->
                 lookedUp.add(seq)
                 when (seq) {
-                    2L -> RevokeMessageLookup.Status.MISSING
-                    3L -> RevokeMessageLookup.Status.PRESENT
-                    else -> RevokeMessageLookup.Status.UNKNOWN
+                    2L -> RevokeMessageLookup.Match(RevokeMessageLookup.Status.MISSING)
+                    3L -> RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, NtMsgAccess.CHAT_TYPE_GROUP)
+                    else -> RevokeMessageLookup.Match(RevokeMessageLookup.Status.UNKNOWN)
                 }
             },
-            insert = { _, seq, _ ->
+            insert = { _, _, seq, _ ->
                 inserted.add(seq)
                 RevokeTip.Outcome.ACCEPTED
             },
-            mark = { marked.add(it) },
+            mark = { _, seq -> marked.add(seq) },
+            handled = { handled.add(it) },
             alreadyRecorded = { seq -> seq == 1L },
             onlyIfLocalPresent = true,
         )
 
         assertTrue(resolved)
-        // seq=1 已记录过 -> 直接跳过 lookup 与 insert；seq=2 本地不存在 -> 漫游拉取不插灰条；seq=3 本地存在 -> 插灰条并记标记
+        // seq=1 已记录 -> 不查询不插入；seq=2 本机不存在 -> 漫游拉取不插；seq=3 本机存在 -> 插灰条并记标记
         assertEquals(listOf<Long?>(2L, 3L), lookedUp)
         assertEquals(listOf<Long?>(3L), inserted)
         assertEquals(listOf(3L), marked)
+        // 已处理过的撤回进入跨重启去重；漫游中跳过的 seq=2 不进，以后真正撤回时仍能提示。
+        assertEquals(listOf<Long?>(1L, 3L), handled)
+    }
+
+    @Test
+    fun `recall from a group temp chat lands its tip and mark in the temp chat`() {
+        val inserted = mutableListOf<Pair<Int, Long?>>()
+        val marked = mutableListOf<Pair<Int, Long>>()
+        val resolved = RevokeTip.processCandidate(
+            pending = listOf("fp:474" to 474L as Long?),
+            // 私聊撤回通知按好友私聊处理，原消息实际在群临时会话（chatType 100）。
+            chatType = NtMsgAccess.CHAT_TYPE_C2C,
+            sameAccount = { true },
+            lookup = { RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP, 1) },
+            insert = { _, chat, seq, status ->
+                assertEquals(RevokeMessageLookup.Status.PRESENT, status)
+                inserted.add(chat to seq)
+                RevokeTip.Outcome.ACCEPTED
+            },
+            mark = { chat, seq -> marked.add(chat to seq) },
+        )
+        assertTrue(resolved)
+        assertEquals(listOf<Pair<Int, Long?>>(NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP to 474L), inserted)
+        assertEquals(listOf(NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP to 474L), marked)
+
+        // 找不到原消息时提示仍落在撤回通知的会话类型上。
+        val fallback = mutableListOf<Int>()
+        RevokeTip.processCandidate(
+            pending = listOf("fp:475" to 475L as Long?),
+            chatType = NtMsgAccess.CHAT_TYPE_C2C,
+            sameAccount = { true },
+            lookup = { RevokeMessageLookup.Match(RevokeMessageLookup.Status.MISSING, returned = 0) },
+            insert = { _, chat, _, _ ->
+                fallback.add(chat)
+                RevokeTip.Outcome.ACCEPTED
+            },
+            mark = { _, _ -> error("未确认原消息不能记标记") },
+        )
+        assertEquals(listOf(NtMsgAccess.CHAT_TYPE_C2C), fallback)
     }
 }

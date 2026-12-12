@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 从宿主 `MsgRecord` 读出可以定位原消息的身份，并排除不能加框的记录。
  *
- * 只接受确实承载普通消息内容的记录：`chatType` 是单聊/群聊、`peerUid` 非空、
+ * 只接受确实承载普通消息内容的记录：`chatType` 是好友私聊/群临时会话/群聊、`peerUid` 非空、
  * `msgSeq` 为正，且 `elements` 非空、每个元素的 `elementType` 都是可识别的正值。
  * 独立撤回提示等灰条即使身份字段与已撤回消息恰好同 key，也会因为元素类型是 8 而在这里被拒绝；
  * 空列表、缺失字段、无法识别的元素类型同样返回 null。
@@ -55,7 +55,7 @@ internal class RecalledRecordReader(
     ): RecalledMessageKey? {
         if (accountUin.isEmpty() || !recordType.isInstance(record)) return null
         val chatType = chatTypeGetter?.let { invokeInt(it, record) } ?: return null
-        if (chatType != NtMsgAccess.CHAT_TYPE_C2C && chatType != NtMsgAccess.CHAT_TYPE_GROUP) return null
+        if (!NtMsgAccess.isSupportedChat(chatType)) return null
         val peerUid = peerGetter?.let { invokeString(it, record) }?.takeIf { it.isNotEmpty() } ?: return null
         val msgSeq = seqGetter?.let { invokeLong(it, record) }?.takeIf { it > 0L } ?: return null
         if (!hasOrdinaryElements(record)) return null

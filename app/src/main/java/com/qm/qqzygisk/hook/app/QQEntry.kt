@@ -8,6 +8,8 @@ import com.qm.qqzygisk.hook.app.data.HostData
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.app.chat.NtImageRkeyProvider
 import com.qm.qqzygisk.hook.app.hooker.AntiRevokeHooker
+import com.qm.qqzygisk.hook.app.hooker.BackgroundSuicideBlockHooker
+import com.qm.qqzygisk.hook.app.hooker.DebugModeSetting
 import com.qm.qqzygisk.hook.app.hooker.AtMemberOrderHooker
 import com.qm.qqzygisk.hook.app.hooker.BiliMiniAppWebCardHooker
 import com.qm.qqzygisk.hook.app.hooker.ChatMenuHooker
@@ -68,7 +70,7 @@ object QQEntry {
     ) {
         if (!initialized.compareAndSet(false, true)) {
             HostData.alignHostClassLoader(loader)
-            AntiRevokeHooker.retry()
+            AntiRevokeHooker.ensureInstalled()
             return
         }
         settings.clear()
@@ -115,6 +117,7 @@ object QQEntry {
             listOf(
                 // 此项已在宿主 ClassLoader 就绪时安装；这里只注册设置。
                 QQPatchBlockHooker,
+                BackgroundSuicideBlockHooker,
                 ChatMenuHooker,
                 RepeaterHooker,
                 BiliMiniAppWebCardHooker,
@@ -140,6 +143,7 @@ object QQEntry {
                 hooker !== DefaultBubbleHooker && hooker !in hostUiHookers
             ) hooker.load()
         }
+        settings.add(DebugModeSetting.toSettingData())
         StartActivityHooker.decorators.forEach { hooker ->
             if (hooker.isShow) {
                 settings.add(hooker.toSettingData())

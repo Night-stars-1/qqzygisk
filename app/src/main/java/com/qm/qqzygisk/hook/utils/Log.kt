@@ -10,6 +10,9 @@ object Log {
     private const val LSP = "LSPosed"
     private const val TAG = "QQ Zygisk"
 
+    /** QQ 设置页「调试模式」的设置键，见 [com.qm.qqzygisk.hook.app.hooker.DebugModeSetting]。 */
+    const val DEBUG_MODE_KEY = "debug_mode"
+
     private data class WLogData(
         val tag: String = TAG,
         val priority: String = "",
@@ -34,7 +37,9 @@ object Log {
         }
     }
 
+    /** 只在 QQ 设置页「调试模式」打开时输出；微信、抖音没有该开关，调试日志一律不输出。 */
     fun debug(msg: Any? = null, e: Throwable? = null) {
+        if (!HookSettings.isEnabled(DEBUG_MODE_KEY, false)) return
         log(WLogData(priority = "D", msg = msg.toString(), throwable = e))
     }
 

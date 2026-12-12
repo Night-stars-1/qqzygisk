@@ -5,6 +5,7 @@ import android.content.Context
 import com.qm.qqzygisk.hook.app.QQEntry
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
+import io.github.nightstars1.hookbridge.HookDeoptimizer
 import io.github.nightstars1.hookbridge.hook
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
@@ -14,27 +15,34 @@ import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 阻止 QQ 通过 RFix 加载热补丁。
+ * 阻止 QQ 通过 RFix 安装与加载热补丁。
  *
- * 只拦补丁引擎的加载入口：不拦 DexClassLoader、不碰业务插件、不删除已下载的补丁，
+ * 只拦补丁引擎的加载入口与安装开关：不拦 DexClassLoader、不碰业务插件、不删除已下载的补丁，
  * 也不动态卸载已经生效的补丁。被拦时返回 `LOAD_RESULT_PROCESS_DISABLE`
  * （isNoPatch=true、isLoaderSuccess=false、isSuccess=true），宿主按“本进程无补丁”处理，
  * 不会进入失败清理，因此补丁目录不会被删除。
  *
- * 三个入口都要拦：
+ * 三个加载入口都要拦：
  * - `PatchLoadEngineBase.tryLoadPatch(boolean)`：普通加载，成功后内部还会清理无效补丁，
  *   只拦更内层的实现会触发清理；
  * - `PatchLazyLoadEngine.tryLazyLoadPatch(RFixLoadResult)`：延迟加载，独立入口；
  * - `PatchLoadEngineImmediate.tryLoadPatch(boolean)`：即时加载，独立入口。
  *
- * 宿主在 Application 构造期间就会触发首次加载，因此安装三个边界前先经标准框架入口
+ * 安装也必须拦（`RFixParams.isEnable()` 返回 false，其唯一调用方是 `PatchEngineBase` 收到补丁后的安装入口）：
+ * 只拦加载时，RFix 每次启动仍会对已下载补丁报告安装成功（`PATCH_RESULT_ALREADY_APPLY` 也算成功），
+ * QQ 的 GuardManager 回调随即发现“已安装补丁的 configId ≠ 本进程加载的 configId（被拦为 0）”，
+ * 在后台约 9 分钟（`killInterval` 默认 540000ms）后杀掉 MSF 并 `System.exit(-1)` 主进程以“应用补丁”。
+ * 重启后加载再次被拦，形成后台循环自杀；冻结主进程的系统上，MSF 定时回调主进程的同步 binder
+ * 还会让系统以 `FREEZER BINDER TRANSACTION` 杀掉主进程。
+ *
+ * 宿主在 Application 构造期间就会触发首次加载，因此安装边界前先经标准框架入口
  * [Instrumentation.newApplication] 提前初始化 [HookSettings]，否则重启后第一次加载只能拿到
  * 默认值 `true`，用户关闭拦截后仍会被拦一次。
  */
 object QQPatchBlockHooker : BaseHooker() {
     override val key = "block_patch_load"
     override val name = "阻止热补丁加载"
-    override val description = "阻止 QQ 应用 RFix 热修复补丁，保留已下载文件，不影响 APK 升级。修改后需重启 QQ 生效。"
+    override val description = "阻止 QQ 安装和加载 RFix 热修复补丁，保留已下载文件，不影响 APK 升级。修改后需重启 QQ 生效。"
     override val defaultEnabled = true
 
     private const val ENGINE_BASE_CLASS = "com.tencent.rfix.loader.engine.PatchLoadEngineBase"
@@ -43,6 +51,8 @@ object QQPatchBlockHooker : BaseHooker() {
     private const val RESULT_CLASS = "com.tencent.rfix.loader.entity.RFixLoadResult"
     private const val LOAD_RESULT_CLASS = "com.tencent.rfix.loader.utils.RFixConstants\$LoadResult"
     private const val NO_PATCH_RESULT = "LOAD_RESULT_PROCESS_DISABLE"
+    private const val PARAMS_CLASS = "com.tencent.rfix.lib.RFixParams"
+    private const val INSTALL_ENGINE_CLASS = "com.tencent.rfix.lib.engine.PatchEngineBase"
 
     /** 三个边界是否已全部安装；为 false 通常表示宿主结构与预期不符，本进程不会拦截 */
     @Volatile
@@ -51,6 +61,9 @@ object QQPatchBlockHooker : BaseHooker() {
 
     /** 宿主 Application 构造前的设置初始化每个进程只做一次 */
     private val earlySettingsRead = AtomicBoolean(false)
+
+    /** 安装拦截每个进程最多输出一次日志 */
+    private val installBlockedLogged = AtomicBoolean(false)
 
     private class Boundary(
         val method: Method,
@@ -65,6 +78,10 @@ object QQPatchBlockHooker : BaseHooker() {
 
     private class Prepared(
         val boundaries: List<Boundary>,
+        /** `RFixParams.isEnable()`：RFix 安装补丁前的唯一开关 */
+        val installSwitch: Method,
+        /** 调用 [installSwitch] 的安装引擎，需去优化以防开关被内联绕过 */
+        val installEngine: Class<*>,
         private val constructor: Constructor<*>,
         private val resultField: Field,
         private val effectImmediateField: Field,
@@ -108,6 +125,16 @@ object QQPatchBlockHooker : BaseHooker() {
                     }
                 }
             }
+            prepared.installSwitch.hook {
+                before {
+                    if (!installed || !HookSettings.isEnabled(key, defaultEnabled)) return@before
+                    result = false
+                    if (installBlockedLogged.compareAndSet(false, true)) {
+                        Log.info("已阻止 QQ 热补丁安装: $PARAMS_CLASS.isEnable=false")
+                    }
+                }
+            }
+            HookDeoptimizer.deoptimizeDeclaredExecutables(prepared.installEngine)
         } catch (th: Throwable) {
             Log.error("安装 QQ 热补丁拦截失败，本进程不再重试", th)
             return
@@ -115,7 +142,8 @@ object QQPatchBlockHooker : BaseHooker() {
         installed = true
         Log.info(
             "QQ 热补丁拦截已安装: " +
-                prepared.boundaries.joinToString { "${it.method.declaringClass.simpleName}.${it.method.name}" },
+                prepared.boundaries.joinToString { "${it.method.declaringClass.simpleName}.${it.method.name}" } +
+                ", RFixParams.isEnable",
         )
     }
 
@@ -186,6 +214,10 @@ object QQPatchBlockHooker : BaseHooker() {
         require(effectImmediateField.type == booleanType) {
             "$RESULT_CLASS.effectImmediate 类型为 ${effectImmediateField.type.name}, 预期 boolean"
         }
+        val installSwitch = PARAMS_CLASS.toAppClass().declaredMethods.filter {
+            it.name == "isEnable" && it.parameterCount == 0 && it.returnType == booleanType
+        }.singleOrNull() ?: error("$PARAMS_CLASS.isEnable():boolean 不唯一")
+        val installEngine = INSTALL_ENGINE_CLASS.toAppClass()
         return Prepared(
             boundaries = listOf(
                 boundary(
@@ -213,6 +245,8 @@ object QQPatchBlockHooker : BaseHooker() {
                     takesPreviousResult = false,
                 ),
             ),
+            installSwitch = installSwitch,
+            installEngine = installEngine,
             constructor = constructor,
             resultField = resultField,
             effectImmediateField = effectImmediateField,

@@ -67,89 +67,86 @@ internal object RevokeTip {
         )
 
     /**
-     * Tries [peerCandidates] in order and keeps the first the kernel accepts. A group
-     * code can only be guessed from the push, so the callback result is what tells a
-     * real conversation from a lookalike varint.
+     * 为 [recall] 中的每条被撤回消息插一条去重的本地灰条。
      *
-     * [accountUin] is the logged in account read when the revoke push arrived: the
-     * retained mark must never land under an account the worker switched to later.
+     * [accountUin] 是收到撤回时的登录账号：保留标记只能记在这个账号下，提示线程晚于切号执行时放弃。
+     * 只有确认本机存在的普通消息才带跳转链接并记撤回标记；没有 msg_seq 时插一条不带跳转的提示。
+     * [onlyIfLocalPresent] 用于漫游拉取：只为本机确有原消息的撤回插提示，翻旧记录时不刷屏。
      *
-     * [messageSeqs] holds the seqs of the revoked messages in the push: each gets
-     * its own deduplicated tip. Only confirmed ordinary messages receive links and
-     * retained marks. An empty list produces an unconfirmed plain tip.
+     * 去重分两层：[seen] 挡住同一进程内在线推送与离线同步的重复到达；[RevokeTipHistory] 落盘，
+     * 挡住 QQ 重启后离线同步重新送来的旧撤回。
      *
-     * Everything runs on the [worker]: the uid→uin mapping once, then the host's
-     * per-group display name for each peer candidate before its tips are built. A
-     * name that cannot be resolved falls back to the real uin, never a guess.
+     * 全部工作在 [worker] 上执行：群聊先解析一次撤回者 uin 与本群显示名，解析不到时显示 QQ 号，不猜测。
      */
     fun show(
         accountUin: String,
-        chatType: Int,
-        peerCandidates: List<String>,
-        operatorUid: String,
-        fingerprint: String,
-        messageSeqs: List<Long>,
-        onlyIfLocalPresent: Boolean = false,
+        recall: RevokePushParser.RecallPush,
+        onlyIfLocalPresent: Boolean,
     ) {
-        val peers = peerCandidates.filter { isUsablePeer(chatType, it) }.distinct()
-        if (peers.isEmpty()) {
-            Log.warn("anti-revoke tip skipped: chat=$chatType no usable peer in $peerCandidates")
+        val chatType = recall.chatType
+        val peer = recall.peerUid
+        if (!isUsablePeer(chatType, peer)) {
+            Log.warn("防撤回提示跳过: chat=$chatType 会话标识无效")
             return
         }
-        val seqs = messageSeqs.filter { it > 0 }.distinct()
+        val seqs = recall.messageSeqs.filter { it > 0 }.distinct()
         val tips: List<Pair<String, Long?>> =
-            if (seqs.isEmpty()) {
-                listOf(fingerprint to null)
-            } else {
-                seqs.map { seq -> "$fingerprint:$seq" to seq }
-            }
-        // The plain key is fingerprint-only, so dedupe stays exactly as it was before
-        // links existed.
+            if (seqs.isEmpty()) listOf(recall.fingerprint to null) else seqs.map { seq -> "${recall.fingerprint}:$seq" to seq }
         val pending = tips.filter { (key, _) -> seen.add(key) }
         if (pending.isEmpty()) return
         worker.execute {
             val resolvedAccount = awaitReadyAccountAndService(accountUin)
             if (resolvedAccount == null) {
                 evictSeen(pending)
-                Log.warn("anti-revoke gray tip skipped: account or IKernelMsgService unavailable for peers=$peers")
+                Log.warn("防撤回提示跳过: 账号或 IKernelMsgService 不可用")
                 return@execute
             }
-            // uid→uin is chat-independent and resolved once; display names differ per
-            // group, so they are resolved inside each peer attempt, once for the whole
-            // seq batch. A null uin keeps the generic "有成员撤回了" tip.
-            val operatorIds =
+            val context = AppParasitics.appContext
+            fun historyKey(seq: Long?) = RevokeTipHistory.key(resolvedAccount, chatType, peer, seq, recall.fingerprint)
+            val fresh = pending.filterNot { (_, seq) -> RevokeTipHistory.contains(context, historyKey(seq)) }
+            if (fresh.isEmpty()) {
+                Log.info("防撤回提示跳过: 该撤回此前已提示")
+                return@execute
+            }
+            val operatorUid = recall.operatorUid
+            val operator =
                 if (chatType == NtMsgAccess.CHAT_TYPE_GROUP && NtMsgAccess.isUid(operatorUid)) {
-                    NtMsgAccess.uinFromUid(operatorUid)?.let { operatorUid to it }
+                    NtMsgAccess.uinFromUid(operatorUid)?.let { uin ->
+                        Operator(operatorUid, uin, NtMsgAccess.groupMemberDisplayName(peer, uin) ?: uin)
+                    }
                 } else {
                     null
                 }
-            for (peer in peers) {
-                val operator =
-                    operatorIds?.let { (uid, uin) ->
-                        Operator(uid, uin, NtMsgAccess.groupMemberDisplayName(peer, uin) ?: uin)
+            val resolved = processCandidate(
+                pending = fresh,
+                chatType = chatType,
+                sameAccount = { sameAccount(resolvedAccount) },
+                lookup = { seq ->
+                    RevokeMessageLookup.lookup(resolvedAccount, chatType, peer, seq).also {
+                        Log.debug("防撤回原消息查询: chat=$chatType status=${it.status} found=${it.chatType} returned=${it.returned}")
                     }
-                val resolved = processCandidate(
-                    pending = pending,
-                    sameAccount = { sameAccount(resolvedAccount) },
-                    lookup = { seq -> RevokeMessageLookup.lookup(resolvedAccount, chatType, peer, seq) },
-                    insert = { key, seq, status ->
-                        val json = grayTipJson(chatType, operator, seq, status)
-                        runCatching { addGrayTip(chatType, peer, json, status) }
-                            .onFailure { Log.warn("anti-revoke gray tip failed peer=$peer key=$key", it) }
-                            .getOrDefault(Outcome.FAILED)
-                    },
-                    mark = { seq -> record(resolvedAccount, chatType, peer, listOf(seq)) },
-                    alreadyRecorded = { seq ->
-                        RecalledMessages.contains(RecalledMessageKey(resolvedAccount, chatType, peer, seq))
-                    },
-                    onlyIfLocalPresent = onlyIfLocalPresent,
-                )
-                if (!sameAccount(resolvedAccount) || resolved) return@execute
-            }
-            if (!onlyIfLocalPresent) {
-                evictSeen(pending)
-                Log.warn("anti-revoke gray tip found no valid peer in $peers")
-            }
+                },
+                insert = { key, chat, seq, status ->
+                    val json = grayTipJson(chat, operator, seq, status)
+                    runCatching { addGrayTip(chat, peer, json, status) }
+                        .onFailure { Log.warn("防撤回灰条插入失败 key=$key", it) }
+                        .getOrDefault(Outcome.FAILED)
+                },
+                mark = { chat, seq -> record(resolvedAccount, chat, peer, listOf(seq)) },
+                handled = { seq -> RevokeTipHistory.add(context, historyKey(seq)) },
+                alreadyRecorded = { seq ->
+                    // 私聊撤回通知不区分好友私聊与群临时会话，两种会话下的标记都算已处理。
+                    val chats = if (NtMsgAccess.isOneToOne(chatType)) {
+                        listOf(NtMsgAccess.CHAT_TYPE_C2C, NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP)
+                    } else {
+                        listOf(chatType)
+                    }
+                    chats.any { RecalledMessages.contains(RecalledMessageKey(resolvedAccount, it, peer, seq)) }
+                },
+                onlyIfLocalPresent = onlyIfLocalPresent,
+            )
+            // 插入失败时允许同一撤回经另一路径（在线推送 / 离线同步）再次尝试。
+            if (!resolved && !onlyIfLocalPresent) evictSeen(pending)
         }
     }
 
@@ -208,12 +205,20 @@ internal object RevokeTip {
     private fun sameAccount(account: String): Boolean =
         account.isNotEmpty() && runCatching { NtMsgAccess.selfUin() == account }.getOrDefault(false)
 
+    /**
+     * 按顺序处理一批撤回提示。灰条和撤回标记落到原消息实际所在的会话（[RevokeMessageLookup.Match.chatType]）：
+     * 私聊撤回通知不区分好友私聊与群临时会话，按 [chatType] 查到的原消息可能在临时会话里。
+     * 找不到原消息时仍按 [chatType] 插提示。
+     * 每条成功插入、或此前已标记无需再插的撤回都交给 [handled]，用于跨重启去重。
+     */
     internal fun processCandidate(
         pending: List<Pair<String, Long?>>,
+        chatType: Int,
         sameAccount: () -> Boolean,
-        lookup: (Long?) -> RevokeMessageLookup.Status,
-        insert: (String, Long?, RevokeMessageLookup.Status) -> Outcome,
-        mark: (Long) -> Unit,
+        lookup: (Long?) -> RevokeMessageLookup.Match,
+        insert: (String, Int, Long?, RevokeMessageLookup.Status) -> Outcome,
+        mark: (Int, Long) -> Unit,
+        handled: (Long?) -> Unit = {},
         alreadyRecorded: (Long) -> Boolean = { false },
         onlyIfLocalPresent: Boolean = false,
     ): Boolean {
@@ -221,20 +226,25 @@ internal object RevokeTip {
         for ((key, seq) in pending) {
             if (!sameAccount()) return resolved
             if (seq != null && seq > 0 && alreadyRecorded(seq)) {
+                handled(seq)
                 resolved = true
                 continue
             }
-            val status = lookup(seq)
+            val match = lookup(seq)
             if (!sameAccount()) return resolved
+            val status = match.status
             if (onlyIfLocalPresent && status != RevokeMessageLookup.Status.PRESENT) {
                 continue
             }
-            val outcome = insert(key, seq, status)
+            val present = status == RevokeMessageLookup.Status.PRESENT
+            val chat = match.chatType?.takeIf { present } ?: chatType
+            val outcome = insert(key, chat, seq, status)
             if (!sameAccount()) return resolved
             if (outcome != Outcome.FAILED) {
                 resolved = true
-                if (outcome == Outcome.ACCEPTED && status == RevokeMessageLookup.Status.PRESENT && seq != null && seq > 0) {
-                    mark(seq)
+                handled(seq)
+                if (outcome == Outcome.ACCEPTED && present && seq != null && seq > 0) {
+                    mark(chat, seq)
                 }
             } else if (!resolved) {
                 break
@@ -257,9 +267,9 @@ internal object RevokeTip {
         chatType: Int,
         peerUid: String,
     ): Boolean =
-        when (chatType) {
-            NtMsgAccess.CHAT_TYPE_C2C -> NtMsgAccess.isUid(peerUid)
-            NtMsgAccess.CHAT_TYPE_GROUP -> peerUid.length in 5..12 && peerUid.all(Char::isDigit)
+        when {
+            NtMsgAccess.isOneToOne(chatType) -> NtMsgAccess.isUid(peerUid)
+            chatType == NtMsgAccess.CHAT_TYPE_GROUP -> peerUid.length in 5..12 && peerUid.all(Char::isDigit)
             else -> false
         }
 
@@ -331,7 +341,7 @@ internal object RevokeTip {
         json: String,
         status: RevokeMessageLookup.Status,
     ): Any? {
-        val type = NtMsgAccess.loadFirst(*NtMsgAccess.jsonGrayElements) ?: return null
+        val type = NtMsgAccess.loadClass(NtMsgAccess.JSON_GRAY_ELEMENT) ?: return null
         val summary = recentAbstract(chatType, status)
         val busiId = if (chatType == NtMsgAccess.CHAT_TYPE_GROUP) BUSI_GROUP else BUSI_C2C
         return type.declaredConstructors

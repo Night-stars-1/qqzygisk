@@ -184,7 +184,7 @@ internal object RecalledMessages {
     ): Boolean =
         accountUin.isNotEmpty() &&
             peerUid.isNotEmpty() &&
-            (chatType == NtMsgAccess.CHAT_TYPE_C2C || chatType == NtMsgAccess.CHAT_TYPE_GROUP)
+            NtMsgAccess.isSupportedChat(chatType)
 
     private fun decodeAll(stored: Set<String>): Set<RecalledMessageKey> =
         stored.mapNotNullTo(HashSet(stored.size), ::decode)

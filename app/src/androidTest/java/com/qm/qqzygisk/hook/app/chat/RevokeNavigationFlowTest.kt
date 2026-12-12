@@ -19,9 +19,9 @@ class RevokeNavigationFlowTest {
             message(1, text(1, "u_different_peer") + text(2, self) + number(20, 88888))
         val privatePush = push(528, 138, privateInfos)
         val original = privatePush.copyOf()
-        val c2c = requireNotNull(RevokePushParser.inspect(RevokePushParser.CMD_MSG_PUSH, privatePush, self))
+        val c2c = recall(privatePush, self)
         assertEquals(listOf(70101L, 70102L), c2c.messageSeqs)
-        assertEquals(peer, c2c.peerCandidates.first())
+        assertEquals(peer, c2c.peerUid)
         assertArrayEquals("Parsing must not rewrite the intercepted push", original, privatePush)
         assertNavigation(c2c, 70101)
         assertNavigation(c2c, 70102)
@@ -31,32 +31,30 @@ class RevokeNavigationFlowTest {
             text(1, peer) + message(3, number(1, 80101) + number(2, 1700000000)) +
                 message(3, number(1, 80102)) + message(3, number(1, 80101)) + message(3, number(1, 0)),
         )
-        val group = requireNotNull(RevokePushParser.inspect(
-            RevokePushParser.CMD_MSG_PUSH, push(732, 17, ByteArray(7) + groupContent), self,
-        ))
+        val group = recall(push(732, 17, ByteArray(7) + groupContent), self)
         assertEquals(NtMsgAccess.CHAT_TYPE_GROUP, group.chatType)
-        assertEquals("123456789", group.peerCandidates.first())
+        assertEquals("123456789", group.peerUid)
         assertEquals(listOf(80101L, 80102L), group.messageSeqs)
         group.messageSeqs.forEach { assertNavigation(group, it) }
 
         // Client sequence / msgUid / outer group sequence must never become message navigation targets.
-        val noPrivateTarget = requireNotNull(RevokePushParser.inspect(
-            RevokePushParser.CMD_MSG_PUSH,
-            push(528, 138, message(1, text(1, peer) + text(2, self) + number(3, 123) + number(4, 456))), self,
-        ))
+        val noPrivateTarget = recall(push(528, 138, message(1, text(1, peer) + text(2, self) + number(3, 123) + number(4, 456))), self)
         assertTrue(noPrivateTarget.messageSeqs.isEmpty())
         assertPlainTip(noPrivateTarget.chatType, null)
         assertPlainTip(noPrivateTarget.chatType, 0)
         assertPlainTip(noPrivateTarget.chatType, -1)
-        val noGroupTarget = requireNotNull(RevokePushParser.inspect(
-            RevokePushParser.CMD_MSG_PUSH,
+        val noGroupTarget = recall(
             push(732, 17, ByteArray(7) + number(1, 7) + number(4, 123456789) +
-                number(37, 77777) + message(11, text(1, peer) + message(3, number(2, 1700000000)))), self,
-        ))
+                number(37, 77777) + message(11, text(1, peer) + message(3, number(2, 1700000000)))),
+            self,
+        )
         assertTrue(noGroupTarget.messageSeqs.isEmpty())
         assertPlainTip(noGroupTarget.chatType, null)
-        assertNull(RevokePushParser.inspect("unrelated.push", privatePush, self))
+        assertNull(RevokePushParser.filter("unrelated.push", privatePush, self))
     }
+
+    private fun recall(msgPush: ByteArray, self: String): RevokePushParser.RecallPush =
+        requireNotNull(RevokePushParser.filter(RevokePushParser.CMD_MSG_PUSH, msgPush, self)).recalls.single()
 
     private fun assertNavigation(recall: RevokePushParser.RecallPush, sequence: Long) {
         val root = JSONObject(RevokeTip.grayTipJson(recall.chatType, null, sequence, RevokeMessageLookup.Status.PRESENT))
@@ -91,7 +89,7 @@ class RevokeNavigationFlowTest {
     fun lookupAndAcceptedTipsOnlyMarkRealMessagesForBothChatTypes() {
         for ((chatType, peer) in listOf(NtMsgAccess.CHAT_TYPE_C2C to "u_peer_account", NtMsgAccess.CHAT_TYPE_GROUP to "123456789")) {
             val account = "12345"
-            fun record(seq: Long, type: Int) = Record(chatType, peer, seq, arrayListOf(Element(type)))
+            fun record(seq: Long, type: Int, chat: Int = chatType) = Record(chat, peer, seq, arrayListOf(Element(type)))
             val service = Service(mapOf(
                 1L to (0 to arrayListOf(record(1, 1))),
                 2L to (0 to arrayListOf()),
@@ -100,31 +98,40 @@ class RevokeNavigationFlowTest {
                 5L to null,
                 6L to (0 to arrayListOf(record(99, 1))),
                 7L to (0 to arrayListOf(record(7, 1))),
+                // 群临时会话里的原消息：私聊撤回通知按好友私聊查询时也会返回它。
+                8L to (0 to arrayListOf(record(8, 1, NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP))),
             ))
-            val marks = mutableListOf<Long>()
+            val marks = mutableListOf<Pair<Int, Long>>()
             val statuses = mutableMapOf<Long, RevokeMessageLookup.Status>()
-            val pending = (1L..7L).map { "$it" to it as Long? }
-            assertTrue(RevokeTip.processCandidate(pending, { true }, { seq ->
+            val tipChats = mutableMapOf<Long, Int>()
+            val pending = (1L..8L).map { "$it" to it as Long? }
+            assertTrue(RevokeTip.processCandidate(pending, chatType, { true }, { seq ->
                 RevokeMessageLookup.lookup(service, Contact(), RecalledMessageKey(account, chatType, peer, seq!!), 1)
-            }, { _, seq, status ->
-                statuses[seq!!] = status
-                val json = JSONObject(RevokeTip.grayTipJson(chatType, null, seq, status))
+            }, { key, chat, seq, status ->
+                statuses[key.toLong()] = status
+                tipChats[key.toLong()] = chat
+                val json = JSONObject(RevokeTip.grayTipJson(chat, null, seq, status))
                 val items = json.getJSONArray("items")
                 val links = (0 until items.length()).map { items.getJSONObject(it) }.filter { it.optString("type") == "url" }
                 assertEquals(if (status == RevokeMessageLookup.Status.PRESENT) 1 else 0, links.size)
                 if (links.isNotEmpty()) assertEquals(seq, links.single().getJSONObject("param").getLong("msgseq"))
                 val text = (0 until items.length()).joinToString("") { items.getJSONObject(it).optString("txt") }
                 assertEquals(status == RevokeMessageLookup.Status.PRESENT, text.contains("已保留"))
-                assertEquals(status == RevokeMessageLookup.Status.PRESENT, RevokeTip.recentAbstract(chatType, status).contains("已保留"))
-                if (seq == 7L) RevokeTip.Outcome.UNCONFIRMED else RevokeTip.Outcome.ACCEPTED
-            }, { marks.add(it) }))
-            assertEquals(listOf(1L), marks)
+                assertEquals(status == RevokeMessageLookup.Status.PRESENT, RevokeTip.recentAbstract(chat, status).contains("已保留"))
+                if (key == "7") RevokeTip.Outcome.UNCONFIRMED else RevokeTip.Outcome.ACCEPTED
+            }, { chat, seq -> marks.add(chat to seq) }))
+            val c2c = chatType == NtMsgAccess.CHAT_TYPE_C2C
+            // 序号不同的记录不是原消息（6 -> 99）；临时会话的原消息只对私聊撤回生效，提示与标记落到临时会话。
+            val temp = NtMsgAccess.CHAT_TYPE_TEMP_C2C_FROM_GROUP
+            assertEquals(if (c2c) listOf(chatType to 1L, temp to 8L) else listOf(chatType to 1L), marks)
             assertEquals(RevokeMessageLookup.Status.MISSING, statuses[2L])
             assertEquals(RevokeMessageLookup.Status.MISSING, statuses[3L])
             assertEquals(RevokeMessageLookup.Status.UNKNOWN, statuses[4L])
             assertEquals(RevokeMessageLookup.Status.UNKNOWN, statuses[5L])
             assertEquals(RevokeMessageLookup.Status.MISSING, statuses[6L])
             assertEquals(RevokeMessageLookup.Status.PRESENT, statuses[7L])
+            assertEquals(if (c2c) RevokeMessageLookup.Status.PRESENT else RevokeMessageLookup.Status.MISSING, statuses[8L])
+            assertEquals(if (c2c) temp else chatType, tipChats[8L])
         }
     }
 
@@ -134,17 +141,18 @@ class RevokeNavigationFlowTest {
         var current = true
         var inserted = false
         val pending = listOf("one" to 1L as Long?)
-        assertFalse(RevokeTip.processCandidate(pending, { current }, {
+        val c2c = NtMsgAccess.CHAT_TYPE_C2C
+        assertFalse(RevokeTip.processCandidate(pending, c2c, { current }, {
             current = false
-            RevokeMessageLookup.Status.PRESENT
-        }, { _, _, _ ->
+            RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, c2c)
+        }, { _, _, _, _ ->
             inserted = true
             RevokeTip.Outcome.ACCEPTED
-        }, { marked.add(it) }))
+        }, { _, seq -> marked.add(seq) }))
         assertFalse(inserted)
         assertTrue(marked.isEmpty())
-        assertTrue(RevokeTip.processCandidate(pending, { true }, { RevokeMessageLookup.Status.PRESENT },
-            { _, _, _ -> RevokeTip.Outcome.UNCONFIRMED }, { marked.add(it) }))
+        assertTrue(RevokeTip.processCandidate(pending, c2c, { true }, { RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, c2c) },
+            { _, _, _, _ -> RevokeTip.Outcome.UNCONFIRMED }, { _, seq -> marked.add(seq) }))
         assertTrue(marked.isEmpty())
     }
 
