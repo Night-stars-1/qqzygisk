@@ -13,12 +13,6 @@ import kotlin.math.abs
 
 /** 只在当前聊天列表的相邻行之间分组。消息绑定顺序与屏幕顺序不一定相同。 */
 internal object TelegramMessageGroups {
-    // QQ 9.3.75 的收、发 TemplateLayout 共用这些槽位。只操作原生外层，不替换头像及昵称的触摸目标。
-    private const val AVATAR = 0x7f0a4d67
-    private const val NAME = 0x7f0a4ffb
-    private const val BUBBLE = 0x7f0a17de
-    private const val TIMESTAMP = 0x7f0a4da4
-    private const val TOP_TIP = 0x7f0a4da6
     private val scheduled = WeakHashMap<ViewTreeObserver, PendingGroups>()
     private val lastGroups = WeakHashMap<View, Grouping>()
     private var warned = false
@@ -26,7 +20,7 @@ internal object TelegramMessageGroups {
     // 仅记住这一行上次显示的群消息身份和两个相邻状态，不持有消息对象或视图。
     private data class Grouping(val peer: String, val messageId: Long, val before: Boolean, val after: Boolean)
 
-    fun bind(row: View, item: Any, outgoing: Boolean, onGroup: (Boolean, Boolean) -> Unit) {
+    fun bind(row: View, bubble: View, item: Any, outgoing: Boolean, onGroup: (Boolean, Boolean) -> Unit) {
         clear(row)
         if (!TelegramChatHooker.enabled()) return
         if (row !is ViewGroup || row.javaClass.name != "com.tencent.qqnt.aio.holder.template.TemplateLayout") return
@@ -39,14 +33,18 @@ internal object TelegramMessageGroups {
             val kind = NtMsgAccess.invokeNoArg(element ?: return, "getElementType") ?: return
             if (kind == 8) return // QQ 系统提示不参与分组。
         }
-        val avatar = row.slot(AVATAR) as? FrameLayout ?: return
-        val name = row.slot(NAME) as? FrameLayout ?: return
-        val bubble = row.slot(BUBBLE) ?: return
-        if (bubble.javaClass.simpleName != "BubbleLayoutCompatPress") return
+        // 9.3.90 更换了资源 ID，并在头像前新增一个容器。两版收发模板中，
+        // 顶部提示和时间条仍在最前面，头像、昵称仍紧邻已识别的气泡。
+        val bubbleIndex = row.indexOfChild(bubble)
+        if (bubbleIndex !in 5..6) return
+        val topTip = row.getChildAt(0) as? FrameLayout ?: return
+        val timestamp = row.getChildAt(1) as? FrameLayout ?: return
+        val avatar = row.getChildAt(bubbleIndex - 2) as? FrameLayout ?: return
+        val name = row.getChildAt(bubbleIndex - 1) as? FrameLayout ?: return
         val messageId = if (!outgoing && type == NtMsgAccess.CHAT_TYPE_GROUP) {
             NtMsgAccess.asLong(NtMsgAccess.invokeNoArg(item, "getMsgId")) ?: 0L
         } else 0L
-        val state = Row(row, avatar, name, bubble, type, record, messageId, outgoing, onGroup)
+        val state = Row(row, topTip, timestamp, avatar, name, bubble, type, record, messageId, outgoing, onGroup)
         row.setTag(R.id.qqz_telegram_group, state)
         row.addOnAttachStateChangeListener(state)
         row.addOnLayoutChangeListener(state)
@@ -64,11 +62,6 @@ internal object TelegramMessageGroups {
     }
 
     private fun View.state() = getTag(R.id.qqz_telegram_group) as? Row
-
-    private fun ViewGroup.slot(id: Int): View? {
-        for (i in 0 until childCount) getChildAt(i).let { if (it.id == id) return it }
-        return null
-    }
 
     /** RecyclerView 重绑时行可能临时没有 parent，等这一轮布局结束再取所属列表。 */
     private fun schedule(row: View) {
@@ -132,6 +125,8 @@ internal object TelegramMessageGroups {
 
     private class Row(
         val row: ViewGroup,
+        private val topTip: View,
+        private val timestamp: View,
         val avatar: FrameLayout,
         val name: FrameLayout,
         val bubble: View,
@@ -147,9 +142,9 @@ internal object TelegramMessageGroups {
         private val time = NtMsgAccess.asLong(NtMsgAccess.invokeNoArg(record, "getMsgTime"))
             ?.let { if (it > 100_000_000_000L) it / 1000 else it } ?: 0L
         private val divider: Boolean
-            get() = row.slot(TIMESTAMP).shown() || row.slot(TOP_TIP).shown()
+            get() = timestamp.shown() || topTip.shown()
 
-        private fun View?.shown() = this != null && visibility == View.VISIBLE && height > 0
+        private fun View.shown() = visibility == View.VISIBLE && height > 0
         private val originalAvatar = avatar.visibility
         private val originalWidth = avatar.layoutParams.width
         private val originalHeight = avatar.layoutParams.height

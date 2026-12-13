@@ -47,7 +47,7 @@ internal object TelegramChatHooker : BaseHooker() {
             row.setTag(R.id.qqz_telegram_bubble, style)
             rows[row] = Unit
             style.bind(bubble, item)
-            TelegramMessageGroups.bind(row, item, outgoing, style::joined)
+            TelegramMessageGroups.bind(row, bubble, item, outgoing, style::joined)
         }.onFailure {
             clear(row)
             warn(it)
