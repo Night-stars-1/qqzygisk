@@ -1,3 +1,20 @@
+# qqhook v1.40
+
+修复了 QQ 9.3.90 开启 Telegram 风格消息后，同一人连续发送的消息无法分组的问题。
+
+## 修复
+
+- 群聊中，同一组消息只在首条显示昵称、末条显示头像。相邻消息间隔超过 5 分钟，或中间出现时间条、系统提示时，会重新分组。
+- 连续气泡恢复相连的圆角样式，只有每组最后一条气泡显示尾角。
+
+## 下载
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.40/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.39 到 v1.40 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.39...v1.40)
+
 # qqhook v1.39
 
 QQ 聊天现在可以使用 Telegram 风格的消息气泡和文件卡片，同时保留 QQ 原有的配色、聊天背景和输入区。GitHub 仓库预览也能直接查看各编程语言的占比。
