@@ -13,9 +13,10 @@ import android.widget.ImageView
 internal class SitePreviewCard(
     context: Context,
     outgoing: Boolean,
+    telegram: Boolean,
     private val data: LinkPreviewData,
     private val info: PreviewDetail.Site,
-) : PreviewLayout(context, outgoing) {
+) : PreviewLayout(context, outgoing, telegram) {
     private val meta = data.metadata
     private val site = info.site
     private val accent = if (outgoing) ink else when (site) {

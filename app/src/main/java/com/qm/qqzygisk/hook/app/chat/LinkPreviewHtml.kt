@@ -17,7 +17,10 @@ internal sealed interface PreviewDetail {
         val forks: String? = null,
         val language: String? = null,
         val tag: String? = null,
-    ) : PreviewDetail
+        val languages: List<Language> = emptyList(),
+    ) : PreviewDetail {
+        data class Language(val name: String, val fraction: Double)
+    }
 
     data class Bilibili(
         val kind: String,

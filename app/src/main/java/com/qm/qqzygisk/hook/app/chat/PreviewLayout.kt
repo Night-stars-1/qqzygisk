@@ -24,16 +24,18 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 /** 使用宿主的字体大小和气泡文字颜色，所有尺寸以 dp 为单位。 */
-internal open class PreviewLayout(context: Context, val outgoing: Boolean) : LinearLayout(context) {
+internal open class PreviewLayout(context: Context, val outgoing: Boolean, val telegram: Boolean) : LinearLayout(context) {
     init {
         orientation = VERTICAL
     }
 
-    protected val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-        Configuration.UI_MODE_NIGHT_YES
-    protected val ink = if (outgoing) Color.WHITE else color(0xff141920, 0xffeef0f4)
-    protected val muted = if (outgoing) 0xd9ffffff.toInt() else color(0xff656e79, 0xffa8b2be)
-    protected val secondary = if (outgoing) 0xf2ffffff.toInt() else color(0xff4a5562, 0xffc6cdd6)
+    protected val bubbleColors = if (telegram) QQBubbleColors.resolve(context, outgoing) else null
+    protected val dark = bubbleColors?.let { it == QQBubbleColors.NIGHT }
+        ?: (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+    private val blue = outgoing && bubbleColors != QQBubbleColors.NIGHT
+    protected val ink = if (blue) Color.WHITE else color(0xff141920, 0xffeef0f4)
+    protected val muted = if (blue) 0xd9ffffff.toInt() else color(0xff656e79, 0xffa8b2be)
+    protected val secondary = if (blue) 0xf2ffffff.toInt() else color(0xff4a5562, 0xffc6cdd6)
 
     protected fun cover(bitmap: Bitmap, stats: View? = null, ratioWidth: Int = 16, ratioHeight: Int = 9): FrameLayout {
         val cover = object : FrameLayout(context) {

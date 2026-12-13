@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
@@ -14,15 +16,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlin.math.roundToInt
 
 /** 一张卡只绑定一个链接，点击始终打开消息中的原地址。 */
-internal class LinkPreviewCard(
+internal class LinkPreviewCard @JvmOverloads constructor(
     context: Context,
     val url: String,
     outgoing: Boolean,
-    private val plainText: Boolean,
+    plainText: Boolean,
+    telegram: Boolean = false,
     private val onVisibility: (LinkPreviewCard) -> Unit,
-) : PreviewLayout(context, outgoing) {
+) : PreviewLayout(context, outgoing, telegram) {
     private val site = url.toHttpUrl().host
-    private val corners = PreviewCorners(this, dp(11), bottomOnly = true)
+    private val corners = PreviewCorners(this, dp(if (telegram) 8 else 11), bottomOnly = !telegram)
     val preferredWidth = minOf(dp(263), (resources.displayMetrics.widthPixels * 0.65f).roundToInt())
     private val blue = if (outgoing) ink else color(0xff0969da, 0xff79c0ff)
     private val pink = if (outgoing) ink else color(0xffd93372, 0xffff86ae)
@@ -30,11 +33,23 @@ internal class LinkPreviewCard(
     private val load = Runnable { if (isAttachedToWindow) LinkPreviewLoader.subscribe(this) }
 
     init {
+        minimumWidth = dp(247)
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            if (plainText) topMargin = dp(8)
+            if (telegram) topMargin = dp(7) else if (plainText) topMargin = dp(8)
         }
-        // 延续宿主气泡的颜色。正文和预览之间是平直的分界，只保留下方两个圆角。
-        setBackgroundColor(if (outgoing) color(0x0d000000, 0x13000000) else color(0x0811263a, 0x11ffffff))
+        if (bubbleColors != null) {
+            val accent = if (bubbleColors == QQBubbleColors.SENT) muted else color(0xff0099ff, 0xff7a95cc)
+            val stripe = dp(3)
+            background = LayerDrawable(arrayOf(ColorDrawable(bubbleColors.inset), ColorDrawable(accent))).apply {
+                setLayerWidth(1, stripe)
+                setLayerGravity(1, Gravity.LEFT or Gravity.FILL_VERTICAL)
+            }
+            // 给竖线留出位置，避免横版封面覆盖竖线或遮住图片内容。
+            setPadding(stripe, 0, 0, 0)
+        } else {
+            // QQ 原生气泡中正文和预览之间是平直的分界，只保留下方两个圆角。
+            setBackgroundColor(if (outgoing) color(0x0d000000, 0x13000000) else color(0x0811263a, 0x11ffffff))
+        }
         // 只有拿到可展示的内容后才展开气泡。
         visibility = GONE
         setOnClickListener {
@@ -53,14 +68,16 @@ internal class LinkPreviewCard(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val bubble = parent as? LinearLayout
         val video = displayed?.metadata?.detail as? PreviewDetail.Bilibili
-        if (plainText && bubble != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST &&
-            video?.kind == "视频" && displayed?.thumbnail != null
-        ) {
-            // QQ 先量正文，再统一子视图宽度，此时首轮高度已固定。用正文和气泡的实际宽度算封面高度。
-            val contentWidth = maxOf(
-                bubble.getChildAt(0).measuredWidth,
-                bubble.minimumWidth - bubble.paddingLeft - bubble.paddingRight,
-            )
+        val needsBubbleWidth = telegram || getChildAt(0) is GitHubRepositoryCard ||
+            (video?.kind == "视频" && displayed?.thumbnail != null)
+        if (needsBubbleWidth && bubble != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
+            // QQ 统一宽度前已固定高度，首轮就按气泡宽度计算仓库名换行和视频封面高度。
+            var contentWidth = bubble.minimumWidth - bubble.paddingLeft - bubble.paddingRight
+            for (i in 0 until bubble.childCount) {
+                val child = bubble.getChildAt(i)
+                if (child === this) break
+                if (child.visibility != GONE) contentWidth = maxOf(contentWidth, child.measuredWidth)
+            }
             if (contentWidth in 1 until MeasureSpec.getSize(widthMeasureSpec)) {
                 super.onMeasure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY), heightMeasureSpec)
                 return
@@ -95,7 +112,7 @@ internal class LinkPreviewCard(
         when (val detail = data.metadata.detail) {
             is PreviewDetail.GitHub -> github(data.metadata, detail)
             is PreviewDetail.Bilibili -> bilibili(data, detail)
-            is PreviewDetail.Site -> addView(SitePreviewCard(context, outgoing, data, detail))
+            is PreviewDetail.Site -> addView(SitePreviewCard(context, outgoing, telegram, data, detail))
             null -> web(data)
         }
         displayed = data
@@ -121,6 +138,10 @@ internal class LinkPreviewCard(
     }
 
     private fun github(meta: LinkPreviewMetadata, repo: PreviewDetail.GitHub) {
+        if (repo.kind == "仓库" && meta.title == repo.repository) {
+            addView(GitHubRepositoryCard(context, outgoing, telegram, meta, repo))
+            return
+        }
         val body = column().apply { inset(13, 12) }
         val header = row()
         val version = repo.tag?.takeUnless { meta.title.contains(it, ignoreCase = true) }
@@ -150,15 +171,6 @@ internal class LinkPreviewCard(
         }
         body.line(meta.title, top = if (body.childCount == 1) 10 else 4, size = 16f)
         body.summary(meta, top = 5, lines = if (release) 3 else 2)
-        val stats = row()
-        repo.stars?.takeIf { it.isNotBlank() }?.let {
-            stats.metric(it, PreviewIcon.STAR, "星标", muted, if (outgoing) ink else color(0xffbc8300, 0xffe3b341))
-        }
-        repo.forks?.takeIf { it.isNotBlank() }?.let { stats.metric(it, PreviewIcon.FORK, "分叉", muted) }
-        repo.language?.takeIf { it.isNotBlank() }?.let {
-            stats.addView(label(it, 12f, muted), flexible())
-        }
-        if (stats.childCount > 0) body.addView(stats, below(10))
         addView(body)
     }
 

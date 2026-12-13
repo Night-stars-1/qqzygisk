@@ -11,4 +11,6 @@
     -->
     <item name="qqz_bili_web_card" type="id" />
     <item name="qqz_link_preview" type="id" />
+    <item name="qqz_telegram_bubble" type="id" />
+    <item name="qqz_telegram_group" type="id" />
 </resources>

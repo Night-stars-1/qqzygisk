@@ -27,6 +27,7 @@ import com.qm.qqzygisk.hook.app.hooker.RepeaterHooker
 import com.qm.qqzygisk.hook.app.hooker.SettingHooker
 import com.qm.qqzygisk.hook.app.hooker.StartActivityHooker
 import com.qm.qqzygisk.hook.app.hooker.SystemCameraHooker
+import com.qm.qqzygisk.hook.app.hooker.TelegramChatHooker
 import com.qm.qqzygisk.hook.app.host.HostRuntime
 import com.qm.qqzygisk.hook.app.host.QQHostBridge
 import io.github.nightstars1.hookbridge.hook
@@ -131,6 +132,7 @@ object QQEntry {
                 SettingHooker,
                 MsgFontHooker,
                 DefaultBubbleHooker,
+                TelegramChatHooker,
                 LinkPreviewHooker,
                 ChineseSimplifyHooker,
                 AntiRevokeHooker,
@@ -142,7 +144,8 @@ object QQEntry {
             }
             if (hooker !== QQPatchBlockHooker && hooker !== BiliMiniAppWebCardHooker &&
                 hooker !== DisableReplyAtHooker && hooker !== ChineseSimplifyHooker &&
-                hooker !== DefaultBubbleHooker && hooker !== LinkPreviewHooker && hooker !in hostUiHookers
+                hooker !== DefaultBubbleHooker && hooker !== TelegramChatHooker &&
+                hooker !== LinkPreviewHooker && hooker !in hostUiHookers
             ) hooker.load()
         }
         settings.add(DebugModeSetting.toSettingData())
@@ -190,6 +193,7 @@ object QQEntry {
         // 正文转换只在宿主 UI ClassLoader 就绪后安装，失败不阻断其他功能。
         ChineseSimplifyHooker.load()
         DefaultBubbleHooker.load()
+        TelegramChatHooker.load()
         LinkPreviewHooker.load()
     }
 

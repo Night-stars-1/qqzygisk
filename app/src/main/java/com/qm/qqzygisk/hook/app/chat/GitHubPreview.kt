@@ -2,12 +2,38 @@ package com.qm.qqzygisk.hook.app.chat
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 
-/** 使用当前 GitHub 页面的仓库信息和正文，不额外访问 API。 */
+/** 先读取 GitHub 页面，只有仓库首页需要补充公开的语言统计。 */
 internal object GitHubPreview {
     private val stars = Regex(""""stargazerCount"\s*:\s*(\d+)""")
     private val forks = Regex(""""forksCount"\s*:\s*(\d+)""")
+
+    fun languagesUrl(page: HttpUrl, repo: PreviewDetail.GitHub): HttpUrl? {
+        val name = repo.repository ?: return null
+        val path = page.pathSegments
+        if (repo.kind != "仓库" || path.size !in 2..3 || !path.getOrNull(2).isNullOrEmpty() ||
+            !name.equals("${path[0]}/${path[1]}", ignoreCase = true)
+        ) return null
+        return HttpUrl.Builder().scheme("https").host("api.github.com")
+            .addPathSegment("repos").addPathSegment(path[0]).addPathSegment(path[1])
+            .addPathSegment("languages").build()
+    }
+
+    fun languages(json: String): List<PreviewDetail.GitHub.Language> {
+        val counts = JSONObject(json)
+        val entries = counts.keys().asSequence().mapNotNull { name ->
+            val bytes = (counts.opt(name) as? Number)?.toLong() ?: return@mapNotNull null
+            if (bytes > 0 && name.isNotBlank() && name.length <= 64) name to bytes else null
+        }.sortedByDescending { it.second }.toList()
+        val total = entries.sumOf { it.second.toDouble() }
+        // 图例最多四项，合并长尾时仍按整个仓库的字节数计算。
+        val shown = if (entries.size <= 4) entries else {
+            entries.take(3) + ("其他" to entries.drop(3).sumOf { it.second })
+        }
+        return shown.map { (name, bytes) -> PreviewDetail.GitHub.Language(name, bytes / total) }
+    }
 
     fun parse(url: HttpUrl, document: Document, base: LinkPreviewMetadata): LinkPreviewMetadata {
         val repo = document.selectFirst("meta[name=octolytics-dimension-repository_nwo]")

@@ -83,6 +83,13 @@ internal class LinkPreviewHttp {
         val first = LinkPreviewData(meta, bitmap(meta.imageUrl, size))
         // HTML 缺失标题时会用落地页域名兜底。图片地址也要等解码成功后才算可展示内容。
         val preview = first.takeIf { it.thumbnail != null || meta.hasContent(source.host, page.url.host) }
+        if (preview != null && meta.detail is PreviewDetail.GitHub) {
+            val endpoint = GitHubPreview.languagesUrl(page.url, meta.detail) ?: return preview
+            onCoverReady(preview)
+            val languages = runCatching { githubLanguages(endpoint) }.getOrNull()
+            if (languages.isNullOrEmpty()) return preview
+            return preview.copy(metadata = meta.copy(detail = meta.detail.copy(languages = languages)))
+        }
         if (detail == null || (detail.avatar == null && detail.images.isEmpty())) return preview
 
         // 主图到达即可显示。头像与附图共用额外的时间预算，滚出屏幕时仍可取消。
@@ -131,6 +138,28 @@ internal class LinkPreviewHttp {
             val bytes = fetch(url, imageOnly = true, deadline = deadline)?.bytes ?: return null
             ImageDownloader.decode(bytes, size)
         }.getOrNull()
+    }
+
+    private fun githubLanguages(url: HttpUrl): List<PreviewDetail.GitHub.Language>? {
+        if (cancelled || !PreviewDns.allows(url)) return null
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "qqhook-link-preview")
+            .build()
+        val call = client.newCall(request)
+        call.timeout().timeout(4, TimeUnit.SECONDS)
+        active = call
+        try {
+            if (cancelled) return null
+            call.execute().use { response ->
+                val body = response.body ?: return null
+                if (!response.isSuccessful || body.contentType()?.subtype != "json") return null
+                if (body.source().request(16_384L + 1)) return null
+                return GitHubPreview.languages(body.string())
+            }
+        } finally {
+            active = null
+        }
     }
 
     private data class Page(

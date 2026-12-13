@@ -1,0 +1,190 @@
+package com.qm.qqzygisk.hook.app.chat
+
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.text.Layout
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+/** 变更仅作用于当前行的原生视图。重绑时先还原，绝不改消息、选区、点击和长按回调。 */
+internal class TelegramMessageStyle(
+    private val row: View,
+    record: Any,
+    outgoing: Boolean,
+) {
+    private val density = row.resources.displayMetrics.density
+    private val colors = QQBubbleColors.resolve(row.context, outgoing)
+    private val time = NtMsgAccess.asLong(NtMsgAccess.invokeNoArg(record, "getMsgTime"))
+        ?.takeIf { it > 0 }?.let {
+            val instant = if (it > 100_000_000_000L) Instant.ofEpochMilli(it) else Instant.ofEpochSecond(it)
+            clock.format(instant.atZone(ZoneId.systemDefault()))
+        }.orEmpty()
+    private val sent = outgoing && NtMsgAccess.asInt(NtMsgAccess.invokeNoArg(record, "getSendStatus")) in 2..3
+    private val background = TelegramBubbleDrawable(density, outgoing, colors, time, sent)
+    private val originals = mutableMapOf<View, Original>()
+    private var body: LinearLayout? = null
+    private var plain: View? = null
+    private var originalMaxWidth = -1
+    private var originalMinWidth = 0
+    private var originalMinHeight = 0
+    private var file: TelegramFileStyle? = null
+
+    fun bind(bubble: View, item: Any) {
+        when (item.javaClass.name) {
+            "com.tencent.mobileqq.aio.msg.FileMsgItem", "com.tencent.mobileqq.aio.msg.OnlineFileMsgItem" -> {
+                file = TelegramFileStyle(density, colors, background)
+                file?.bind(bubble)
+                return
+            }
+        }
+        val container = bubble.find("SelectableLinearLayout") as? LinearLayout ?: return
+        val ext = container.getChildAt(0)?.takeIf { it.javaClass.simpleName == "TextExtLinearLayout" } as? LinearLayout
+        val content = ext ?: container
+        val first = content.getChildAt(0) ?: return
+        // 只绘制文本、引用和混排，不给图片、语音和独立卡片额外套一层背景。
+        if (first.javaClass.simpleName != "SelectableFasterTextView" && !content.hasMessageText()) return
+        body = content
+        if (ext != null) {
+            plain = first
+            originalMaxWidth = (first as? TextView)?.maxWidth ?: -1
+            originalMinWidth = first.minimumWidth
+            originalMinHeight = first.minimumHeight
+        }
+        remember(content)
+        plain?.let(::remember)
+        val quote = content.find("ReplyTextRelativeLayout")
+        if (quote != null) {
+            remember(quote)
+            quote.background = rounded(colors.inset, 5)
+            quote.setPadding(dp(7), dp(4), dp(6), dp(4))
+        }
+        refresh()
+    }
+
+    fun refresh() {
+        val content = body ?: return
+        val text = plain
+        val preview = (0 until content.childCount).any { i ->
+            content.getChildAt(i).let { it is LinkPreviewCard && it.visibility == View.VISIBLE }
+        }
+        content.background = background
+        if (text != null) {
+            text.background = null
+            text.setPadding(0, 0, 0, 0)
+            // 正文的最小尺寸来自旧气泡。时间应跟随文字，预览仍由外层容器单独限宽。
+            if (text.minimumWidth != 0) text.minimumWidth = 0
+            if (text.minimumHeight != 0) text.minimumHeight = 0
+        }
+        // QQ 的正文宽度上限原本包含内边距。背景左右各留 5dp 绘制尾角。
+        val side = dp(if (preview) 10 else 15)
+        val screen = row.resources.displayMetrics.widthPixels
+        val widthLimit = minOf(originalMaxWidth.takeIf { it > 0 } ?: Int.MAX_VALUE, (screen * 0.69f).roundToInt() + dp(10))
+        val limit = (widthLimit - 2 * side).coerceAtLeast(1)
+        if (text is TextView && originalMaxWidth > 0) {
+            val maxWidth = if (preview) originalMaxWidth else limit
+            if (text.maxWidth != maxWidth) text.maxWidth = maxWidth
+        }
+        var right = side
+        var bottom = dp(if (time.isEmpty()) 8 else 20)
+        if (!preview && text != null && time.isNotEmpty()) {
+            // 使用当前正文的真实字体和富文本排版，在父容器首次测量前确定宽度和时间位置。
+            val end = measureTextEnd(text, limit)
+            if (end != null && side + end + background.timeWidth <= widthLimit) {
+                right = maxOf(side, background.timeWidth - (text.measuredWidth - end))
+                bottom = dp(8)
+            }
+        }
+        content.setPadding(side, dp(8), right, bottom)
+    }
+
+    private fun measureTextEnd(text: View, limit: Int): Int? {
+        // 个性字体的字符框在绘制后才生成。不可复用上一条消息的字符位置。
+        if (text.javaClass.simpleName == "AIOMsgTextView" && NtMsgAccess.invokeNoArg(text, "I") != null) return null
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        text.measure(widthSpec, heightSpec)
+        val layout = (if (text is TextView) text.layout else NtMsgAccess.invokeNoArg(text, "getLayout") as? Layout)
+            ?: return null
+        if (text is TextView && text.maxWidth == limit && text.measuredWidth == limit &&
+            layout.lineCount > 1 && layout.alignment == Layout.Alignment.ALIGN_NORMAL
+        ) {
+            var longest = 0f
+            for (i in 0 until layout.lineCount) {
+                longest = maxOf(longest, layout.getLineRight(i))
+                if (longest >= limit - dp(2)) break
+            }
+            val compact = ceil(longest).toInt() + dp(2)
+            if (compact in dp(15) until limit) {
+                text.maxWidth = compact
+                // 收窄后换行点可能变化，以最终布局的末行决定时间是否能放下。
+                text.measure(widthSpec, heightSpec)
+            }
+        }
+        val finalLayout = if (text is TextView) text.layout ?: return null else layout
+        if (finalLayout.lineCount == 0) return null
+        return ceil(finalLayout.getLineRight(finalLayout.lineCount - 1)).toInt()
+    }
+
+    fun joined(previous: Boolean, following: Boolean) = background.joined(previous, following)
+
+    fun restore() {
+        file?.restore()
+        file = null
+        plain?.let { text ->
+            if (text.minimumWidth != originalMinWidth) text.minimumWidth = originalMinWidth
+            if (text.minimumHeight != originalMinHeight) text.minimumHeight = originalMinHeight
+            if (text is TextView && originalMaxWidth > 0 && text.maxWidth != originalMaxWidth) text.maxWidth = originalMaxWidth
+        }
+        body = null
+        plain = null
+        originals.forEach { (view, saved) -> saved.restore(view) }
+        originals.clear()
+    }
+
+    private fun remember(view: View) {
+        originals.getOrPut(view) { Original(view) }
+    }
+
+    private class Original(view: View) {
+        private val background = view.background
+        private val padding = Rect(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
+
+        fun restore(view: View) {
+            if (view.background !== background) view.background = background
+            view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+        }
+    }
+
+    private fun View.find(simple: String): View? {
+        if (javaClass.simpleName == simple) return this
+        if (this !is ViewGroup || this is LinkPreviewCard) return null
+        for (i in 0 until childCount) getChildAt(i).find(simple)?.let { return it }
+        return null
+    }
+
+    private fun View.hasMessageText(): Boolean {
+        if (this is LinkPreviewCard) return false
+        if (this is TextView && javaClass.simpleName in textTypes) return true
+        return this is ViewGroup && (0 until childCount).any { getChildAt(it).hasMessageText() }
+    }
+
+    private fun rounded(tint: Int, radius: Int) = GradientDrawable().apply {
+        cornerRadius = radius * density
+        setColor(tint)
+    }
+
+    private fun dp(value: Int) = (value * density).roundToInt()
+
+    private companion object {
+        val textTypes = setOf("AIOMsgTextView", "SelectableTextView", "QUIBlendTextView")
+        val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+    }
+}

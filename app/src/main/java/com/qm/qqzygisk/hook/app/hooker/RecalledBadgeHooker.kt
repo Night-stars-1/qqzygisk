@@ -175,6 +175,7 @@ internal object RecalledBadgeHooker {
                     if (!isBindState(args.firstOrNull())) return@runCatching
                     // 先撤掉旧红框：这一行马上要显示新模型，边框不能跟着行复用到下一条消息。
                     val row = rootGetter?.invoke(instance) as? View ?: return@runCatching
+                    TelegramChatHooker.clear(row)
                     RecalledBadge.clear(row)
                 }.onFailure { reportFailure("清除已撤回边框失败", it) }
             }
@@ -210,6 +211,12 @@ internal object RecalledBadgeHooker {
         val row = rootGetter?.invoke(binder) as? View ?: return
         rememberBinder(row, binder)
         val bubble = bubbleOf(row)
+        // 复用同一个消息行绑定入口，确保先还原旧样式，再描绘当前气泡的撤回边框。
+        if (bubble != null && TelegramChatHooker.enabled()) {
+            msgGetter?.invoke(binder)?.takeUnless(::isGrayTipItem)?.let { item ->
+                TelegramChatHooker.bind(row, bubble, item)
+            }
+        }
         val account = NtMsgAccess.selfUin()
         val key = keyOf(binder, account)
         val recalled = key != null && enabled() && RecalledMessages.contains(key)

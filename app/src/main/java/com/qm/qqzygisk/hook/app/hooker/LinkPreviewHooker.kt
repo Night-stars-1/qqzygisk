@@ -111,46 +111,80 @@ internal object LinkPreviewHooker : BaseHooker() {
     private fun enabled() = HookSettings.isEnabled(key, defaultEnabled)
 
     private class TextBubble(val host: Any, val item: Any, val attach: Method, val detach: Method) {
-        fun mount(layout: LinearLayout, card: LinkPreviewCard) {
+        fun mount(layout: LinearLayout, card: LinkPreviewCard): Int {
             // 使用 QQ 的扩展内容挂载入口，把当前皮肤背景从文字移到共同父容器。
             // 同一消息的皮肤刷新也会重置背景和内边距，已有卡片也要重新应用。
             attach.invoke(host, card, item, 0)
             val text = layout.getChildAt(0)
             val maxText = (text as? TextView)?.maxWidth?.takeIf { it > 0 } ?: card.preferredWidth
-            val left = card.dp(if (card.outgoing) 10 else 8)
-            val right = card.dp(if (card.outgoing) 8 else 10)
-            layout.setPadding(left, layout.paddingTop, right, card.dp(10))
-            text.setPadding(card.dp(12), 0, card.dp(12), 0)
-            layout.minimumWidth = maxOf(layout.minimumWidth, minOf(card.preferredWidth, maxText) + left + right)
+            if (card.telegram) {
+                layout.setPadding(card.dp(9), layout.paddingTop, card.dp(9), card.dp(10))
+                text.setPadding(0, 0, 0, 0)
+            } else {
+                val left = card.dp(if (card.outgoing) 10 else 8)
+                val right = card.dp(if (card.outgoing) 8 else 10)
+                layout.setPadding(left, layout.paddingTop, right, card.dp(10))
+                text.setPadding(card.dp(12), 0, card.dp(12), 0)
+            }
+            return minOf(card.preferredWidth, maxText)
         }
     }
 
-    private class Bound(val card: LinkPreviewCard, val bubble: TextBubble?)
+    private class Bound(val card: LinkPreviewCard, var bubble: TextBubble?) {
+        private var originalWidth = 0
+        private var appliedWidth = -1
+
+        fun mount(layout: LinearLayout) {
+            val textWidth = bubble?.mount(layout, card) ?: 0
+            // MATCH_PARENT 子视图不会撑开按正文包裹的父布局，混排和回复也要给气泡留出空间。
+            if (layout.minimumWidth != appliedWidth) originalWidth = layout.minimumWidth
+            val width = maxOf(card.minimumWidth, textWidth) + layout.paddingLeft + layout.paddingRight
+            appliedWidth = maxOf(originalWidth, width)
+            if (layout.minimumWidth != appliedWidth) layout.minimumWidth = appliedWidth
+            // QQ 的异步扩展挂载会重设背景，还需要按新高度给气泡内时间留位。
+            if (card.telegram) TelegramChatHooker.refresh(layout)
+        }
+
+        fun restoreWidth(layout: LinearLayout) {
+            // 宿主可能已经为下一条消息设置了新宽度。
+            if (layout.minimumWidth == appliedWidth) layout.minimumWidth = originalWidth
+            appliedWidth = -1
+        }
+    }
 
     private fun bind(layout: LinearLayout, item: Any?, bubble: TextBubble? = null): Boolean {
         if (Looper.myLooper() !== Looper.getMainLooper()) return false
-        val old = (layout.getTag(R.id.qqz_link_preview) as? Bound)?.card
+        val old = layout.getTag(R.id.qqz_link_preview) as? Bound
         val url = runCatching { MessageLink.fromItem(item) }.onFailure(::reportFailure).getOrNull()
         val outgoing = url != null && item != null && NtMsgAccess.invokeNoArg(item, "isSelf") == true
-        val reusable = old?.takeIf { it.url == url && it.outgoing == outgoing && it.parent === layout }
+        val telegram = url != null && TelegramChatHooker.enabled()
+        val reusable = old?.takeIf {
+            it.card.url == url && it.card.outgoing == outgoing && it.card.telegram == telegram && it.card.parent === layout
+        }
         if (old != null && reusable == null) clear(layout)
         if (url == null) return false
-        val card = reusable ?: LinkPreviewCard(layout.context, url, outgoing, bubble != null, ::syncBubble)
+        val bound = reusable?.also { it.bubble = bubble }
+            ?: Bound(LinkPreviewCard(layout.context, url, outgoing, bubble != null, telegram, ::syncBubble), bubble)
         // addView 可能同步命中缓存。先记录当前消息，隐藏状态下不改动 QQ 的原始气泡。
-        layout.setTag(R.id.qqz_link_preview, Bound(card, bubble))
+        layout.setTag(R.id.qqz_link_preview, bound)
         active[layout] = Unit
-        if (reusable == null) layout.addView(card)
-        else if (card.visibility == View.VISIBLE) bubble?.mount(layout, card)
+        if (reusable == null) layout.addView(bound.card)
+        else if (bound.card.visibility == View.VISIBLE) bound.mount(layout)
         return true
     }
 
     private fun syncBubble(card: LinkPreviewCard) {
         val layout = card.parent as? LinearLayout ?: return
         val bound = layout.getTag(R.id.qqz_link_preview) as? Bound ?: return
-        if (bound.card !== card || bound.bubble == null) return
+        if (bound.card !== card) return
         if (card.visibility == View.VISIBLE) {
-            runCatching { bound.bubble.mount(layout, card) }.onFailure(::reportFailure)
+            runCatching { bound.mount(layout) }.onFailure(::reportFailure)
         } else {
+            bound.restoreWidth(layout)
+            if (bound.bubble == null) {
+                if (card.telegram) TelegramChatHooker.refresh(layout)
+                return
+            }
             // 旧卡片缓存过期后，页面可能改为要求验证。等 attach 完成后再让 QQ 还原宽度。
             layout.post {
                 val current = layout.getTag(R.id.qqz_link_preview) as? Bound
@@ -163,11 +197,13 @@ internal object LinkPreviewHooker : BaseHooker() {
         val bound = layout.getTag(R.id.qqz_link_preview) as? Bound ?: return
         active.remove(layout)
         layout.setTag(R.id.qqz_link_preview, null)
+        bound.restoreWidth(layout)
         // 切换开关时由宿主还原默认气泡。回收重绑时不能用上一条消息刷新当前皮肤。
         if (restore && bound.card.parent === layout) bound.bubble?.let {
             runCatching { it.detach.invoke(it.host, bound.card, it.item) }.onFailure(::reportFailure)
         }
         if (bound.card.parent === layout) layout.removeView(bound.card)
+        if (restore && bound.card.telegram) TelegramChatHooker.refresh(layout)
     }
 
     private fun reportFailure(error: Throwable) {
