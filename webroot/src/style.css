@@ -1,8 +1,254 @@
+/* 与 KernelSU 的 /internal/colors.css 使用相同的颜色名。 */
 :root {
-  padding: 12px 16px;
+  color-scheme: light dark;
+  --background: #fbf8ff;
+  --onSurface: #1d1b24;
+  --onSurfaceVariant: #494657;
+  --surfaceContainer: #efedf8;
+  --surfaceContainerHighest: #e4e1ef;
+  --outline: #767284;
+  --primary: #5841c4;
+  --onPrimary: #fff;
+  --primaryContainer: #e7dfff;
+  --onPrimaryContainer: #3f289f;
+  --tertiary: #d55a36;
+  --error: #b3261e;
+  --spring: cubic-bezier(.25, 1.5, .4, 1);
+  font-family: Roboto, system-ui, "Microsoft YaHei", sans-serif;
+  background: var(--background);
+  color: var(--onSurface);
+  -webkit-tap-highlight-color: transparent;
 }
 
-.my-1em {
-    margin-top: 1em;
-    margin-bottom: 1em
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #14131b;
+    --onSurface: #e8e4f1;
+    --onSurfaceVariant: #cbc5d8;
+    --surfaceContainer: #22212b;
+    --surfaceContainerHighest: #36343e;
+    --outline: #9691a4;
+    --primary: #cbbfff;
+    --onPrimary: #2e157e;
+    --primaryContainer: #433096;
+    --onPrimaryContainer: #e7dfff;
+    --tertiary: #ffab89;
+    --error: #ffb4ab;
+  }
+}
+
+body, h1, h2, ul, p { margin: 0; padding: 0; }
+
+main {
+  max-width: 580px;
+  margin: auto;
+  padding: 8px 16px 32px;
+}
+
+button {
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-radius .28s var(--spring), background-color .15s;
+}
+
+button:disabled { cursor: default; }
+button:focus-visible { outline: 3px solid var(--primary); outline-offset: -3px; }
+button:enabled:active { background-color: rgb(128 128 128 / 14%); }
+
+svg:not(.art) {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.toolbar, .toolbar button, header, .summary, .row, .hint {
+  display: flex;
+  align-items: center;
+}
+
+.toolbar button {
+  height: 48px;
+  justify-content: center;
+  border-radius: 24px;
+}
+
+.toolbar button:active { border-radius: 12px; }
+.back { margin-left: -4px; width: 48px; }
+.refresh {
+  margin-left: auto;
+  padding: 0 18px 0 14px;
+  background: var(--primaryContainer);
+  color: var(--onPrimaryContainer);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.refresh svg { width: 20px; height: 20px; margin-right: 6px; }
+.refresh:disabled { opacity: .65; }
+
+header {
+  justify-content: space-between;
+  margin: 14px 8px 24px;
+}
+
+h1 {
+  font-size: clamp(2rem, 11vw, 3rem);
+  font-weight: 670;
+  letter-spacing: -.05em;
+  line-height: 1.15;
+}
+
+.version {
+  display: block;
+  margin: 6px 0 0 2px;
+  font-size: .9375rem;
+  font-weight: 500;
+  color: var(--onSurfaceVariant);
+}
+
+.art { width: 36%; max-width: 140px; }
+.summary {
+  justify-content: space-between;
+  margin: 0 14px 12px;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--onSurfaceVariant);
+}
+
+h2 { color: var(--primary); font-size: .9375rem; font-weight: 600; }
+
+/* 同组的相邻边采用小圆角，外侧保持大圆角。 */
+ul { list-style: none; }
+li {
+  border-radius: 5px;
+  background: var(--surfaceContainer);
+  overflow: hidden;
+}
+li + li { margin-top: 3px; }
+li:first-child { border-radius: 26px 26px 5px 5px; }
+li:last-child { border-radius: 5px 5px 26px 26px; }
+
+.row {
+  width: 100%;
+  min-height: 88px;
+  padding: 16px 18px;
+  text-align: left;
+  border-radius: inherit;
+}
+
+.row:enabled:active { border-radius: 20px; }
+.icon {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+
+.fallback {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.app { flex: 1; min-width: 0; margin: 0 14px; }
+.name { font-size: 1.0625rem; font-weight: 600; }
+.package {
+  display: block;
+  margin-top: 4px;
+  color: var(--onSurfaceVariant);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.switch {
+  flex: none;
+  box-sizing: border-box;
+  width: 52px;
+  height: 32px;
+  border-radius: 16px;
+  background: var(--surfaceContainerHighest);
+  border: 2px solid var(--outline);
+  color: var(--surfaceContainerHighest);
+  transition: background-color .18s, border-color .18s;
+}
+
+.thumb {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 2px;
+  border-radius: 50%;
+  background: var(--outline);
+  transform: scale(.6667);
+  transition: transform .32s var(--spring), background-color .18s;
+}
+
+[aria-checked="true"] .switch {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary);
+}
+
+[aria-checked="true"] .thumb {
+  background: var(--onPrimary);
+  transform: translateX(20px);
+}
+
+.thumb svg { width: 18px; height: 18px; stroke-width: 2.8; }
+.row:enabled:active .thumb { transform: scale(1.12); }
+.row:enabled:active[aria-checked="true"] .thumb { transform: translateX(20px) scale(1.12); }
+.switch.unknown { opacity: .5; }
+.unknown .thumb { transform: translateX(10px) scale(.8); }
+
+.spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: rotate .7s linear infinite;
+}
+
+@keyframes rotate { to { transform: rotate(360deg); } }
+
+.error, .hint {
+  margin: 16px 14px 0;
+  font-size: .875rem;
+  line-height: 1.55;
+}
+
+.error {
+  margin: -4px 18px 14px;
+  color: var(--error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hint { align-items: flex-start; color: var(--onSurfaceVariant); }
+.hint svg { width: 18px; height: 18px; margin: 2px 8px 0 0; color: var(--primary); }
+
+@media (max-width: 374px) {
+  main { padding-inline: 12px; }
+  .row { padding-inline: 12px; }
+  .app { margin-inline: 10px; }
+  .icon { width: 38px; height: 38px; }
+  .package { font-size: .75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button, .switch, .thumb { transition: none; }
+  .spinner { animation: none; }
 }

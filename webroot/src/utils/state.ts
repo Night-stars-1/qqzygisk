@@ -1,17 +1,21 @@
 import { exec, moduleInfo } from "kernelsu";
 
-let baseDir: string | undefined;
+type ModuleInfo = { dir: string; version?: string };
+let info: ModuleInfo | undefined;
+
+export function getModuleInfo(): ModuleInfo {
+  return info ??= JSON.parse(moduleInfo());
+}
 
 function markerPath(packageName: string) {
-  if (baseDir === undefined) {
-    baseDir = JSON.parse(moduleInfo()).dir;
-  }
-  return `/data/${baseDir}/packages/${packageName}`;
+  return `/data/${getModuleInfo().dir}/packages/${packageName}`;
 }
 
 async function getState(packageName: string) {
-  const { errno } = await exec(`test -e ${markerPath(packageName)}`);
-  return errno == 0;
+  const { errno, stderr } = await exec(`test -e ${markerPath(packageName)}`);
+  if (errno === 0) return true;
+  if (errno === 1 && !stderr.trim()) return false;
+  throw new Error(stderr.trim() || `退出码 ${errno}`);
 }
 
 async function setState(packageName: string, enabled: boolean) {
