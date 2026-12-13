@@ -5,9 +5,9 @@ import org.json.JSONObject
 import org.jsoup.nodes.Document
 import java.util.Locale
 
-/** 只读取当前商品的公开信息，跳过推荐商品、组合包和未登录时的掩码价格。 */
+/** 只读取当前商品的公开信息，保留价格中的问号，跳过推荐商品和组合包。 */
 internal object StorePreview {
-    private val amount = Regex("""\d{1,10}(?:\.\d{1,2})?""")
+    private val amount = Regex("""[\d?？]{1,10}(?:\.[\d?？]{1,2})?""")
     private val suffix = Regex("""(?:【图片 价格 品牌 评论】)?[-_－]\s*(?:淘宝网?|天猫(?:tmall\.com)?|京东)$""")
 
     fun parse(site: PreviewSite, url: HttpUrl, page: PreviewPage, base: LinkPreviewMetadata): LinkPreviewMetadata {
@@ -56,11 +56,12 @@ internal object StorePreview {
         val single = doc.selectFirst(".game_area_details_specs_ctn .label")?.text() == "单人"
         val price = page.meta("price")?.takeIf(amount::matches)
         val currency = page.meta("priceCurrency")
-        val free = price?.toBigDecimalOrNull()?.signum() == 0 && doc.selectFirst("#freeGameBtn") != null
+        val numericPrice = price?.toBigDecimalOrNull()
+        val free = numericPrice?.signum() == 0 && doc.selectFirst("#freeGameBtn") != null
         // Steam 的购买区可能列出多个版本。首个版本与页面标价一致时才附带折扣。
         val sale = doc.selectFirst("#game_area_purchase .game_area_purchase_game")
             ?.selectFirst(".game_purchase_discount[data-price-final]")
-        val cents = price?.toBigDecimalOrNull()?.movePointRight(2)?.toLong()
+        val cents = numericPrice?.movePointRight(2)?.toLong()
         val discount = if (cents != null && sale != null && sale.attr("data-price-final").toLongOrNull() == cents) {
             sale.attr("data-discount").toIntOrNull()?.takeIf { it in 1..100 }
         } else null
@@ -87,13 +88,16 @@ internal object StorePreview {
     }
 
     private fun money(raw: String?, currency: String?): String? {
-        val value = raw?.takeIf(amount::matches)?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+        if (raw == null || !amount.matches(raw)) return null
         val unit = when (currency) {
             "CNY" -> "¥"
             "HKD" -> "HK$"
             "USD" -> "$"
-            else -> currency?.takeIf { it.length == 3 && it.all { c -> c in 'A'..'Z' } }?.plus(" ") ?: return null
+            else -> currency?.takeIf { it.length == 3 && it.all { c -> c in 'A'..'Z' } }?.plus(" ")
         }
+        if ('?' in raw || '？' in raw) return unit.orEmpty() + raw
+        if (unit == null) return null
+        val value = raw.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
         return unit + String.format(Locale.US, if (value.scale() == 0) "%,.0f" else "%,.2f", value)
     }
 }

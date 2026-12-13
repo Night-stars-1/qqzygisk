@@ -2,9 +2,11 @@ package com.qm.qqzygisk.hook.app.chat
 
 import android.content.Context
 import android.graphics.Color
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
 import android.widget.ImageView
 
 /** 站点卡片只负责排版。点击仍由外层气泡统一打开消息中的原始链接。 */
@@ -70,12 +72,15 @@ internal class SitePreviewCard(
             }
             PreviewSite.JD -> return label("JD  京东", 12f, accent, bold = true)
         }
-        return label(site.label, 12f, accent, bold = true).apply { icon(symbol, 16, accent, 4) }
+        val youtube = site == PreviewSite.YOUTUBE
+        return label(site.label, if (youtube) 13f else 12f, accent, bold = true).apply {
+            icon(symbol, if (youtube) 18 else 16, accent, 4)
+        }
     }
 
-    private fun credit(right: String?) = row().apply {
+    private fun credit(right: String?, size: Float = 12f) = row().apply {
         addView(brand())
-        right?.let { addView(label(it, 12f, muted).apply { gravity = Gravity.END }, flexible(6)) }
+        right?.let { addView(label(it, size, muted).apply { gravity = Gravity.END }, flexible(6)) }
     }
 
     private fun byline(large: Boolean = false) = row().apply {
@@ -83,7 +88,7 @@ internal class SitePreviewCard(
         data.avatar?.let { addView(image(it, size), LayoutParams(dp(size), dp(size))) }
         info.author?.let {
             addView(label(it, if (large) 14f else 12f, if (large) ink else muted, bold = large),
-                flexible(if (data.avatar == null) 0 else 6))
+                flexible(if (data.avatar == null) 0 else if (large) 7 else 5))
         }
     }
 
@@ -91,7 +96,7 @@ internal class SitePreviewCard(
         val stats = row().apply {
             val tint = if (data.thumbnail != null) Color.WHITE else muted
             addView(label(info.stats.orEmpty(), 12f, tint).apply {
-                if (info.stats != null) icon(PreviewIcon.PLAY, 12, tint, 4)
+                if (info.stats != null) icon(PreviewIcon.PLAY, 14, tint, 5)
             }, flexible())
             info.duration?.let {
                 addView(label(it, 12f, Color.WHITE, bold = true).apply {
@@ -103,7 +108,7 @@ internal class SitePreviewCard(
         data.thumbnail?.let { addView(cover(it, stats)) }
         addView(column().apply {
             inset(13, 12)
-            line(meta.title, 0)
+            line(meta.title, 0, 15.5f)
             if (data.thumbnail == null && stats != null) addView(stats, below(6))
             addView(credit(info.author), below(9))
         })
@@ -114,28 +119,23 @@ internal class SitePreviewCard(
         addView(row().apply {
             inset(13, 12)
             data.thumbnail?.let { bitmap ->
-                val frame = FrameLayout(context).apply {
-                    background = rounded(Color.TRANSPARENT, 6)
-                    clipToOutline = true
+                val frame = roundedFrame(6).apply {
                     addView(image(bitmap, 0))
                     info.duration?.let {
-                        addView(label(it, 12f, Color.WHITE, bold = true).apply {
-                            icon(PreviewIcon.PLAY, 11, Color.WHITE, 4)
-                            background = rounded(0x99000000.toInt(), 4)
-                            inset(4, 2)
-                        }, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
-                            Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, dp(5), dp(6)) })
+                        overlay(label(it, 12f, Color.WHITE).apply {
+                            icon(PreviewIcon.PLAY, 14, Color.WHITE, 5)
+                        }, portrait = true)
                     }
                 }
                 addView(frame, LayoutParams(dp(86), dp(132)))
             }
             addView(column().apply {
-                line(meta.title, 0)
+                line(meta.title, 0, 15.5f)
                 if (info.author != null || data.avatar != null) addView(byline(), below(8))
                 info.stats?.let {
                     addView(label(it, 12f, muted).apply {
-                        icon(if (video) PreviewIcon.HEART else PreviewIcon.STAR, 14, muted, 4)
-                    }, below(6))
+                        icon(if (video) PreviewIcon.HEART else PreviewIcon.BOOKMARK_STAR, 14, muted, 4)
+                    }, below(7))
                 }
                 if (data.thumbnail != null) addView(View(context), LayoutParams(1, 0, 1f))
                 addView(credit(null), below(9))
@@ -151,7 +151,7 @@ internal class SitePreviewCard(
             data.thumbnail?.let { addView(image(it, 6), LayoutParams(dp(67), dp(67))) }
             addView(column().apply {
                 line(meta.title, 0, 16f)
-                info.author?.let { addView(label(it, 13f, muted), below(3)) }
+                info.author?.let { addView(label(it, 13f, secondary), below(3)) }
                 addView(credit(null), below(5))
             }, flexible(if (data.thumbnail != null) 11 else 0))
             addView(ImageView(context).apply {
@@ -165,13 +165,20 @@ internal class SitePreviewCard(
     }
 
     private fun article() {
-        inset(13, 12)
+        inset(13, 13)
         addView(credit(info.author))
         addView(row().apply {
-            addView(label(meta.title, 15f, ink, 3, bold = true), flexible())
+            addView(label(meta.title, 15.5f, ink, 3, bold = true), flexible())
             data.thumbnail?.let { addView(image(it, 5), square(60)) }
-        }, below(9))
+        }, below(8))
         summary(meta, 9)
+    }
+
+    private fun price(value: String, size: Float, tint: Int) = label(value, size, tint, bold = true).apply {
+        val unit = value.indexOfFirst { it.isDigit() || it == '?' || it == '？' }
+        if (unit > 0) text = SpannableString(value).apply {
+            setSpan(RelativeSizeSpan(13f / size), 0, unit, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
     }
 
     private fun game() {
@@ -179,19 +186,28 @@ internal class SitePreviewCard(
         addView(column().apply {
             inset(13, 12)
             addView(row().apply {
-                addView(label(meta.title, 16f, ink, 2, bold = true), flexible())
+                addView(label(meta.title, 17f, ink, 2, bold = true).apply {
+                    minHeight = dp(23)
+                    gravity = Gravity.CENTER_VERTICAL
+                }, flexible())
                 info.discount?.let {
                     addView(label(it, 12f, if (outgoing) ink else color(0xff1e702e, 0xff9cebab), bold = true).apply {
                         background = rounded(if (outgoing) 0x33ffffff else color(0xffdfefdf, 0xff335044), 4)
                         inset(5, 1)
+                        minHeight = dp(20)
+                        gravity = Gravity.CENTER
                     }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) })
                 }
                 info.price?.let {
-                    addView(label(it, 15f, ink, bold = true).apply { maxWidth = dp(96); inset(4, 0) })
+                    addView(price(it, 16f, ink).apply { maxWidth = dp(96) },
+                        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(7) })
                 }
             })
             val subtitle = listOfNotNull(info.author, info.kind).joinToString(" · ")
-            if (subtitle.isNotBlank()) addView(label(subtitle, 13f, muted), below(4))
+            if (subtitle.isNotBlank()) addView(label(subtitle, 13f, secondary).apply {
+                minHeight = dp(20)
+                gravity = Gravity.CENTER_VERTICAL
+            }, below(4))
             addView(credit(info.stats), below(9))
         })
     }
@@ -202,26 +218,28 @@ internal class SitePreviewCard(
             addView(byline(large = true), flexible())
             addView(brand())
         })
-        addView(label(meta.description.ifBlank { meta.title }, 14f, ink, 4), below(9))
+        addView(label(meta.description.ifBlank { meta.title }, 14f, ink, 4).apply {
+            minHeight = dp(21)
+            gravity = Gravity.CENTER_VERTICAL
+            setLineSpacing(dp(1).toFloat(), 1f)
+        }, below(9))
         val photos = listOfNotNull(data.thumbnail) + data.gallery
         if (photos.isEmpty()) return
         val strip = row().apply {
-            background = rounded(Color.TRANSPARENT, 6)
-            clipToOutline = true
             photos.forEachIndexed { i, bitmap ->
                 addView(image(bitmap, 0), flexible(if (i == 0) 0 else 3).apply {
                     height = dp(if (photos.size == 1) 122 else 85)
                 })
             }
         }
-        addView(strip, below(10))
+        addView(roundedFrame(6).apply { addView(strip) }, below(11))
     }
 
     private fun question() {
         inset(13, 12)
         addView(credit(info.kind))
         line(meta.title, 8, 16f)
-        summary(meta, 6, lines = 3)
+        summary(meta, 6, lines = 3, tint = secondary)
         if (info.author == null && data.avatar == null && info.stats == null) return
         addView(row().apply {
             addView(byline(), flexible())
@@ -233,14 +251,17 @@ internal class SitePreviewCard(
         inset(13, 12)
         addView(row().apply {
             data.thumbnail?.let {
-                addView(image(it, 6).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LayoutParams(dp(88), dp(88)))
+                addView(image(it, 6).apply {
+                    setBackgroundColor(Color.WHITE)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LayoutParams(dp(88), dp(88)))
             }
             addView(column().apply {
-                line(meta.title, 0, 14f)
+                line(meta.title, 0, 14.5f)
                 info.price?.let {
-                    addView(label(it, 18f, if (outgoing) ink else color(0xffdc4214, 0xffff9e78), bold = true), below(4))
+                    addView(price(it, 18f, if (outgoing) ink else color(0xffdc4214, 0xffff9e78)), below(4))
                 }
-                addView(credit(info.author), below(5))
+                addView(credit(info.author, 11f), below(4))
             }, flexible(if (data.thumbnail == null) 0 else 11))
         })
     }

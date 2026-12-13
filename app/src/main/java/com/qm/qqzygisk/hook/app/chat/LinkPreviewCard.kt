@@ -2,8 +2,8 @@ package com.qm.qqzygisk.hook.app.chat
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
@@ -18,10 +18,11 @@ internal class LinkPreviewCard(
     context: Context,
     val url: String,
     outgoing: Boolean,
-    plainText: Boolean,
+    private val plainText: Boolean,
     private val onVisibility: (LinkPreviewCard) -> Unit,
 ) : PreviewLayout(context, outgoing) {
     private val site = url.toHttpUrl().host
+    private val corners = PreviewCorners(this, dp(11), bottomOnly = true)
     val preferredWidth = minOf(dp(263), (resources.displayMetrics.widthPixels * 0.65f).roundToInt())
     private val blue = if (outgoing) ink else color(0xff0969da, 0xff79c0ff)
     private val pink = if (outgoing) ink else color(0xffd93372, 0xffff86ae)
@@ -33,11 +34,7 @@ internal class LinkPreviewCard(
             if (plainText) topMargin = dp(8)
         }
         // 延续宿主气泡的颜色。正文和预览之间是平直的分界，只保留下方两个圆角。
-        background = GradientDrawable().apply {
-            setColor(if (dark) 0x08ffffff else 0x0d000000)
-            val radius = dp(8).toFloat()
-            cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, radius, radius, radius, radius)
-        }
+        setBackgroundColor(if (outgoing) color(0x0d000000, 0x13000000) else color(0x0811263a, 0x11ffffff))
         // 只有拿到可展示的内容后才展开气泡。
         visibility = GONE
         setOnClickListener {
@@ -49,6 +46,27 @@ internal class LinkPreviewCard(
                 Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    override fun draw(canvas: Canvas) = corners.draw(canvas) { super.draw(canvas) }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val bubble = parent as? LinearLayout
+        val video = displayed?.metadata?.detail as? PreviewDetail.Bilibili
+        if (plainText && bubble != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST &&
+            video?.kind == "视频" && displayed?.thumbnail != null
+        ) {
+            // QQ 先量正文，再统一子视图宽度，此时首轮高度已固定。用正文和气泡的实际宽度算封面高度。
+            val contentWidth = maxOf(
+                bubble.getChildAt(0).measuredWidth,
+                bubble.minimumWidth - bubble.paddingLeft - bubble.paddingRight,
+            )
+            if (contentWidth in 1 until MeasureSpec.getSize(widthMeasureSpec)) {
+                super.onMeasure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY), heightMeasureSpec)
+                return
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     override fun onAttachedToWindow() {
@@ -149,7 +167,7 @@ internal class LinkPreviewCard(
         val profile = info.kind == "个人空间"
         val thumbnail = data.thumbnail?.takeUnless { profile }
         if (thumbnail != null) addView(cover(thumbnail, videoStats(info, Color.WHITE)))
-        val body = column().apply { inset(12, 10) }
+        val body = column().apply { inset(13, 12) }
         val heading = row()
         val labels = column()
         labels.line(meta.title, top = 0)
