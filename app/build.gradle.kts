@@ -194,6 +194,8 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.markwon.core)
     implementation(libs.markwon.tables)
+    implementation(libs.okhttp)
+    implementation(libs.jsoup)
     implementation(libs.androidx.compose.ui.tooling.preview)
 
     compileOnly(libs.libxposed.api)

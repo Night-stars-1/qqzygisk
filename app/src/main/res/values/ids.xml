@@ -10,4 +10,5 @@
       只是模块自己的 id 常量，用 setTag(id, obj) 不会和宿主现有 tag 冲突。
     -->
     <item name="qqz_bili_web_card" type="id" />
+    <item name="qqz_link_preview" type="id" />
 </resources>

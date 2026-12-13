@@ -19,6 +19,7 @@ import com.qm.qqzygisk.hook.app.hooker.DisableReplyAtHooker
 import com.qm.qqzygisk.hook.app.hooker.EmoticonButtonHooker
 import com.qm.qqzygisk.hook.app.hooker.EmoticonPanelHooker
 import com.qm.qqzygisk.hook.app.hooker.EmotionToPicHooker
+import com.qm.qqzygisk.hook.app.hooker.LinkPreviewHooker
 import com.qm.qqzygisk.hook.app.hooker.MsgFontHooker
 import com.qm.qqzygisk.hook.app.hooker.QQPatchBlockHooker
 import com.qm.qqzygisk.hook.app.hooker.RecalledBadgeHooker
@@ -130,6 +131,7 @@ object QQEntry {
                 SettingHooker,
                 MsgFontHooker,
                 DefaultBubbleHooker,
+                LinkPreviewHooker,
                 ChineseSimplifyHooker,
                 AntiRevokeHooker,
             )
@@ -140,7 +142,7 @@ object QQEntry {
             }
             if (hooker !== QQPatchBlockHooker && hooker !== BiliMiniAppWebCardHooker &&
                 hooker !== DisableReplyAtHooker && hooker !== ChineseSimplifyHooker &&
-                hooker !== DefaultBubbleHooker && hooker !in hostUiHookers
+                hooker !== DefaultBubbleHooker && hooker !== LinkPreviewHooker && hooker !in hostUiHookers
             ) hooker.load()
         }
         settings.add(DebugModeSetting.toSettingData())
@@ -188,6 +190,7 @@ object QQEntry {
         // 正文转换只在宿主 UI ClassLoader 就绪后安装，失败不阻断其他功能。
         ChineseSimplifyHooker.load()
         DefaultBubbleHooker.load()
+        LinkPreviewHooker.load()
     }
 
     /**

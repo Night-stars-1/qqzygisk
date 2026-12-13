@@ -18,6 +18,8 @@ uiTooling = "1.9.0"
 exifinterface = "1.4.2"
 materialComponents = "1.14.0"
 markwon = "4.6.2"
+okhttp = "4.12.0"
+jsoup = "1.18.3"
 
 [libraries]
 androidvmtools = { module = "io.github.night-stars-1:androidvmtools", version.ref = "androidvmtools" }
@@ -40,6 +42,8 @@ androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterfa
 material-components = { group = "com.google.android.material", name = "material", version.ref = "materialComponents" }
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-tables = { module = "io.noties.markwon:ext-tables", version.ref = "markwon" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 dexkit = { module = "org.luckypray:dexkit", version.ref = "dexkit" }
 junit = { module = "junit:junit", version = "4.13.2" }
 [plugins]
