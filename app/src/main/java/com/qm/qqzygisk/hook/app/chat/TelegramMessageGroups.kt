@@ -1,5 +1,6 @@
 package com.qm.qqzygisk.hook.app.chat
 
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -74,11 +75,14 @@ internal object TelegramMessageGroups {
                     override fun onPreDraw(): Boolean {
                         // 首次进入或相邻消息发生变化时，昵称的显隐可能改变整行高度。
                         // 只在这种情况下等一次重新布局，避免把错误的列表位置画到屏幕上。
-                        val resized = TelegramChatHooker.enabled() && batch.apply()
+                        val resized = batch.apply()
                         if (resized && !remeasuring) {
                             remeasuring = true
                             return false
                         }
+                        remeasuring = false
+                        // RecyclerView 滚动时只移动子项，不一定触发重新绑定或布局。
+                        if (batch.alignAvatars()) return true
                         if (observer.isAlive) observer.removeOnPreDrawListener(this)
                         scheduled.remove(observer)
                         return true
@@ -93,13 +97,41 @@ internal object TelegramMessageGroups {
     private class PendingGroups {
         val rows: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
         val lists: MutableSet<ViewGroup> = Collections.newSetFromMap(WeakHashMap())
+        private val visible = Rect()
 
         fun apply(): Boolean {
+            if (rows.isEmpty()) return false
             for (row in rows) (row.parent as? ViewGroup)?.let(lists::add)
+            rows.clear()
+            if (!TelegramChatHooker.enabled()) {
+                lists.clear()
+                return false
+            }
             var resized = false
             for (list in lists) if (list.isAttachedToWindow && updateGroups(list)) resized = true
             return resized
         }
+
+        // 滚动帧只读列表可见范围和已分好的组，不重复排序、反射或调整行高。
+        fun alignAvatars(): Boolean {
+            val iterator = lists.iterator()
+            while (iterator.hasNext()) {
+                val list = iterator.next()
+                if (!list.isAttachedToWindow || !alignAvatars(list)) iterator.remove()
+            }
+            return lists.isNotEmpty()
+        }
+
+        private fun alignAvatars(list: ViewGroup): Boolean = runCatching {
+            val bottom = list.scrollY + list.height - list.paddingBottom
+            val edge = if (list.getLocalVisibleRect(visible)) minOf(visible.bottom, bottom) else bottom
+            var tracking = false
+            for (i in 0 until list.childCount) {
+                val state = list.getChildAt(i).state() ?: continue
+                if (state.alignAvatar(list, edge)) tracking = true
+            }
+            tracking
+        }.getOrElse(::warn)
     }
 
     private fun updateGroups(list: ViewGroup): Boolean =
@@ -107,21 +139,35 @@ internal object TelegramMessageGroups {
             // 保留灰条、其他未接管行作为间隔，不能把它们两侧的同一发送者误合并。
             val views = (0 until list.childCount).map { list.getChildAt(it) }.sortedBy { it.top }
             var before = false
+            var first = 0
             var resized = false
             for (i in views.indices) {
                 val current = views[i].state()
+                if (!before) first = i
                 val after = current != null && current.joins(views.getOrNull(i + 1)?.state())
-                if (current?.applyGroup(before, after) == true) resized = true
+                if (current != null) {
+                    if (current.applyGroup(before, after, views[first].state())) resized = true
+                    if (!after) {
+                        // 下一行已出现时以实际分组为准。仅因滚出屏幕丢失组尾时，保留已知的贴底间距。
+                        if (i < views.lastIndex) current.continuationGap = null
+                        if (before) {
+                            val gap = current.continuationGap ?: current.avatarGap
+                            for (j in first until i) views[j].state()?.continuationGap = gap
+                        }
+                    }
+                }
                 before = after
             }
             resized
-        }.getOrElse {
-            if (!warned) {
-                warned = true
-                Log.warn("聊天连续消息分组失败", it)
-            }
-            false
+        }.getOrElse(::warn)
+
+    private fun warn(error: Throwable): Boolean {
+        if (!warned) {
+            warned = true
+            Log.warn("聊天连续消息分组失败", error)
         }
+        return false
+    }
 
     private class Row(
         val row: ViewGroup,
@@ -150,10 +196,16 @@ internal object TelegramMessageGroups {
         private val originalHeight = avatar.layoutParams.height
         private val originalOffset = avatar.translationY
         private val originalName = name.visibility
+        private val maxGap = 8f * row.resources.displayMetrics.density
         private val showAvatar = group && !outgoing && originalAvatar == View.VISIBLE
         private val showName = group && !outgoing && originalName == View.VISIBLE
         private var previous: Boolean? = null
         private var following = false
+        private var groupTop = 0
+        var continuationGap: Float? = null
+        private val avatarEnd get() = originalOffset + maxOf(avatar.bottom, bubble.bottom)
+        val avatarGap get() = (row.height - avatarEnd).coerceIn(0f, maxGap)
+        private var overflow: TelegramAvatarOverflow? = null
         private val position: Int
             get() = NtMsgAccess.asInt(NtMsgAccess.invokeNoArg(row.layoutParams, "getViewLayoutPosition")) ?: -1
 
@@ -178,7 +230,9 @@ internal object TelegramMessageGroups {
             applyGroup(last?.before == true, last?.after == true)
         }
 
-        fun applyGroup(before: Boolean, after: Boolean): Boolean {
+        fun applyGroup(before: Boolean, after: Boolean, first: Row? = null): Boolean {
+            // 首行可能已被回收，即使末行的相邻关系没变，也要更新组顶相对末行的位置。
+            groupTop = if (first != null) first.row.top - row.top + first.avatar.top else avatar.top
             if (previous == before && following == after) return false
             val resized = (showName && previous != before) || (showAvatar && following != after)
             previous = before
@@ -195,7 +249,7 @@ internal object TelegramMessageGroups {
                 avatar.visibility = if (showAvatar && !after) View.VISIBLE else View.INVISIBLE
             }
             name.visibility = if (showName && !before) View.VISIBLE else View.GONE
-            alignAvatar()
+            if (after) clearOverflow()
             onGroup(before, after)
             return resized && row.isLayoutRequested
         }
@@ -208,13 +262,41 @@ internal object TelegramMessageGroups {
             avatar.requestLayout()
         }
 
-        private fun alignAvatar() {
-            if (showAvatar && !following && avatar.height > 0) {
-                avatar.translationY = originalOffset + (bubble.bottom - avatar.bottom).coerceAtLeast(0)
+        fun alignAvatar(list: ViewGroup, edge: Int): Boolean {
+            if (!showAvatar || following) return false
+            if (avatar.height <= 0 || avatar.visibility != View.VISIBLE) {
+                clearOverflow()
+                return true
             }
+            // 组尾在屏外时，临时显示头像的行可能带有表态栏，不能让它的气泡提前将头像顶起。
+            val room = edge - row.y
+            val gap = continuationGap
+            val end = if (gap != null && room < row.height) room - gap else minOf(avatarEnd, room - avatarGap)
+            val bottom = end.coerceAtLeast(groupTop + originalOffset + avatar.height)
+            val offset = bottom - avatar.bottom
+            if (avatar.translationY != offset) avatar.translationY = offset
+
+            // 即使列表允许子项越界，带内边距的消息行也可能单独裁掉上方的头像。
+            val clipTop = if (row.clipToPadding) row.paddingTop else 0
+            if (avatar.y < clipTop && (list.clipChildren || row.clipsToPadding())) {
+                val extra = overflow ?: TelegramAvatarOverflow(list, row, avatar).also { overflow = it }
+                extra.update(minOf(edge.toFloat(), row.y + clipTop))
+            } else {
+                clearOverflow()
+            }
+            return true
+        }
+
+        private fun ViewGroup.clipsToPadding() = clipToPadding &&
+            (paddingTop != 0 || paddingBottom != 0 || paddingLeft != 0 || paddingRight != 0)
+
+        private fun clearOverflow() {
+            overflow?.remove()
+            overflow = null
         }
 
         fun restore() {
+            clearOverflow()
             avatar.visibility = originalAvatar
             avatar.translationY = originalOffset
             if (originalAvatar != View.GONE) sizeAvatar(originalWidth, originalHeight)
@@ -222,10 +304,12 @@ internal object TelegramMessageGroups {
         }
 
         override fun onViewAttachedToWindow(v: View) = schedule(row)
-        override fun onViewDetachedFromWindow(v: View) = schedule(row)
+        override fun onViewDetachedFromWindow(v: View) {
+            clearOverflow()
+            schedule(row)
+        }
 
         override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, oldL: Int, oldT: Int, oldR: Int, oldB: Int) {
-            alignAvatar()
             // 同位置重绑也会重新创建气泡背景，仍须在显示前恢复分组。
             if (v.isAttachedToWindow) schedule(row)
         }
