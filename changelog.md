@@ -1,3 +1,27 @@
+# qqhook v1.42-rc.1
+
+本次预览版修复了 QQ 群聊昵称紧贴消息气泡的问题，减轻了自定义链接预览加载时的画面抖动。
+
+## 修复
+
+- 开启 Telegram 风格消息后，群聊昵称与下方气泡之间至少保留 4 dp 的间距。连续消息只在显示昵称的首条留出间距。
+- 链接预览展开时，正文保持原来的边距和换行位置。自己发出的短链接会随气泡平滑移动，避免文字突然向左跳动。
+
+## 优化
+
+- 首次加载的预览卡片会平滑展开。滚回历史消息或重新进入聊天时，已缓存的卡片直接完整显示。
+- 头像、附图和 GitHub 仓库语言统计会随卡片一次显示，避免消息列表反复上移。网络较慢时，部分卡片可能需要多等几秒。
+
+## 下载
+
+预览版需手动安装，稳定版更新通道仍提供 [v1.41](https://github.com/Night-stars-1/qqzygisk/releases/tag/v1.41)。
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.42-rc.1/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.41 到 v1.42-rc.1 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.41...v1.42-rc.1)
+
 # qqhook v1.41
 
 开启 Telegram 风格消息后，在 QQ 群聊中上滑查看长消息或连续消息时，发送者的头像会停在聊天区下沿。最后一个气泡的底边露出后，头像会随气泡一起上移。
