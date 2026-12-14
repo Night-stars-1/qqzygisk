@@ -1,3 +1,20 @@
+# qqhook v1.41
+
+开启 Telegram 风格消息后，在 QQ 群聊中上滑查看长消息或连续消息时，发送者的头像会停在聊天区下沿。最后一个气泡的底边露出后，头像会随气泡一起上移。
+
+## 修复
+
+- 同一成员连续发言时，头像跨过两条消息的分界处不再被截断或短暂消失。
+- 消息下方有表态栏时，来回滑动不再让头像提前上移或突然跳回底部。
+
+## 下载
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.41/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.40 到 v1.41 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.40...v1.41)
+
 # qqhook v1.40
 
 修复了 QQ 9.3.90 开启 Telegram 风格消息后，同一人连续发送的消息无法分组的问题。
