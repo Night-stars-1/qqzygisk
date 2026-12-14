@@ -72,8 +72,8 @@ internal class TelegramMessageStyle(
     fun refresh() {
         val content = body ?: return
         val text = plain
-        val preview = (0 until content.childCount).any { i ->
-            content.getChildAt(i).let { it is LinkPreviewCard && it.visibility == View.VISIBLE }
+        val preview = (0 until content.childCount).firstNotNullOfOrNull { i ->
+            (content.getChildAt(i) as? LinkPreviewCard)?.takeIf { it.visibility == View.VISIBLE }
         }
         content.background = background
         if (text != null) {
@@ -83,25 +83,26 @@ internal class TelegramMessageStyle(
             if (text.minimumWidth != 0) text.minimumWidth = 0
             if (text.minimumHeight != 0) text.minimumHeight = 0
         }
-        // QQ 的正文宽度上限原本包含内边距。背景左右各留 5dp 绘制尾角。
-        val side = dp(if (preview) 10 else 15)
+        // 预览只在正文下方展开。加载前后沿用同一边距、换行宽度和末行收窄规则。
+        val side = dp(SIDE_DP)
         val screen = row.resources.displayMetrics.widthPixels
         val widthLimit = minOf(originalMaxWidth.takeIf { it > 0 } ?: Int.MAX_VALUE, (screen * 0.69f).roundToInt() + dp(10))
         val limit = (widthLimit - 2 * side).coerceAtLeast(1)
-        if (text is TextView && originalMaxWidth > 0) {
-            val maxWidth = if (preview) originalMaxWidth else limit
-            if (text.maxWidth != maxWidth) text.maxWidth = maxWidth
+        if (text is TextView && originalMaxWidth > 0 && text.maxWidth != limit) {
+            text.maxWidth = limit
         }
         var right = side
         var bottom = dp(if (time.isEmpty()) 8 else 20)
-        if (!preview && text != null && time.isNotEmpty()) {
+        if (text != null && time.isNotEmpty()) {
             // 使用当前正文的真实字体和富文本排版，在父容器首次测量前确定宽度和时间位置。
             val end = measureTextEnd(text, limit)
             if (end != null && side + end + background.timeWidth <= widthLimit) {
-                right = maxOf(side, background.timeWidth - (text.measuredWidth - end))
+                if (preview == null) right = maxOf(side, background.timeWidth - (text.measuredWidth - end))
                 bottom = dp(8)
             }
         }
+        // 时间从文字末尾移到卡片下方时，把新增的留白也放进展开范围。
+        preview?.reserveTime(if (time.isEmpty()) 0 else dp(20) - bottom)
         content.setPadding(side, dp(8), right, bottom)
     }
 
@@ -183,8 +184,9 @@ internal class TelegramMessageStyle(
 
     private fun dp(value: Int) = (value * density).roundToInt()
 
-    private companion object {
-        val textTypes = setOf("AIOMsgTextView", "SelectableTextView", "QUIBlendTextView")
-        val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+    companion object {
+        const val SIDE_DP = 15
+        private val textTypes = setOf("AIOMsgTextView", "SelectableTextView", "QUIBlendTextView")
+        private val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
 }

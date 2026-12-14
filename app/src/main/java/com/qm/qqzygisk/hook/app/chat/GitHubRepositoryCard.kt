@@ -10,7 +10,7 @@ import com.qm.qqzygisk.hook.app.chat.PreviewDetail.GitHub.Language
 import java.text.NumberFormat
 import java.util.Locale
 
-/** GitHub 仓库首页。语言统计稍后到达，只在简介下方追加，不移动标题和计数。 */
+/** GitHub 仓库首页。语言统计不可用时仍展示仓库的主要语言。 */
 internal class GitHubRepositoryCard(
     context: Context,
     outgoing: Boolean,

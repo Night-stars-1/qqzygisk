@@ -1,5 +1,6 @@
 package com.qm.qqzygisk.hook.app.chat
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -30,6 +31,12 @@ internal class LinkPreviewCard @JvmOverloads constructor(
     private val blue = if (outgoing) ink else color(0xff0969da, 0xff79c0ff)
     private val pink = if (outgoing) ink else color(0xffd93372, 0xffff86ae)
     private var displayed: LinkPreviewData? = null
+    private var originalWidth = 0
+    private var appliedWidth = -1
+    private var fullWidth = 0
+    private var reveal: ValueAnimator? = null
+    private var fullHeight = 0
+    private var visibleHeight = 0
     private val load = Runnable { if (isAttachedToWindow) LinkPreviewLoader.subscribe(this) }
 
     init {
@@ -65,25 +72,60 @@ internal class LinkPreviewCard @JvmOverloads constructor(
 
     override fun draw(canvas: Canvas) = corners.draw(canvas) { super.draw(canvas) }
 
+    // MATCH_PARENT 子视图不会撑开按正文包裹的父布局，混排和回复也要给气泡留出空间。
+    fun sizeBubble(bubble: LinearLayout, textWidth: Int) {
+        if (bubble.minimumWidth != appliedWidth) originalWidth = bubble.minimumWidth
+        val width = maxOf(minimumWidth, textWidth) + bubble.paddingLeft + bubble.paddingRight
+        fullWidth = maxOf(originalWidth, width)
+        if (reveal == null) applyWidth(bubble, fullWidth)
+    }
+
+    private fun applyWidth(bubble: LinearLayout, width: Int) {
+        appliedWidth = width
+        if (bubble.minimumWidth != width) bubble.minimumWidth = width
+    }
+
+    fun restoreWidth(bubble: LinearLayout) {
+        reveal?.end()
+        // 宿主可能已经为下一条消息设置了新宽度。
+        if (bubble.minimumWidth == appliedWidth) bubble.minimumWidth = originalWidth
+        appliedWidth = -1
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // LinearLayout 第二次统一 MATCH_PARENT 宽度时，只改变可见范围，保留首轮排好的内容。
+        if (telegram && reveal != null && fullHeight > 0 && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY &&
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
+        ) {
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+            return
+        }
+        super.onMeasure(cardWidthSpec(widthMeasureSpec), heightMeasureSpec)
+        // 展开时只改变可见范围，避免封面和文字逐帧缩放。
+        if (reveal != null && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY) {
+            fullHeight = measuredHeight
+            setMeasuredDimension(measuredWidthAndState, minOf(fullHeight, visibleHeight))
+        }
+    }
+
+    private fun cardWidthSpec(widthMeasureSpec: Int): Int {
         val bubble = parent as? LinearLayout
         val video = displayed?.metadata?.detail as? PreviewDetail.Bilibili
         val needsBubbleWidth = telegram || getChildAt(0) is GitHubRepositoryCard ||
             (video?.kind == "视频" && displayed?.thumbnail != null)
         if (needsBubbleWidth && bubble != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
             // QQ 统一宽度前已固定高度，首轮就按气泡宽度计算仓库名换行和视频封面高度。
-            var contentWidth = bubble.minimumWidth - bubble.paddingLeft - bubble.paddingRight
+            var contentWidth = maxOf(fullWidth, bubble.minimumWidth) - bubble.paddingLeft - bubble.paddingRight
             for (i in 0 until bubble.childCount) {
                 val child = bubble.getChildAt(i)
                 if (child === this) break
                 if (child.visibility != GONE) contentWidth = maxOf(contentWidth, child.measuredWidth)
             }
             if (contentWidth in 1 until MeasureSpec.getSize(widthMeasureSpec)) {
-                super.onMeasure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY), heightMeasureSpec)
-                return
+                return MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY)
             }
         }
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        return widthMeasureSpec
     }
 
     override fun onAttachedToWindow() {
@@ -95,18 +137,20 @@ internal class LinkPreviewCard @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         removeCallbacks(load)
         LinkPreviewLoader.unsubscribe(this)
+        reveal?.end()
         super.onDetachedFromWindow()
     }
 
     fun hidePreview() {
         if (visibility == GONE) return
+        reveal?.end()
         visibility = GONE
         displayed = null
         removeAllViews()
         onVisibility(this)
     }
 
-    fun display(data: LinkPreviewData) {
+    fun display(data: LinkPreviewData, animate: Boolean) {
         if (!isAttachedToWindow || (visibility == VISIBLE && displayed === data)) return
         removeAllViews()
         when (val detail = data.metadata.detail) {
@@ -119,7 +163,46 @@ internal class LinkPreviewCard @JvmOverloads constructor(
         if (visibility != VISIBLE) {
             visibility = VISIBLE
             onVisibility(this)
+            // 只对已显示的消息首次异步加载做过渡。缓存命中、回收重绑都直接使用完整高度。
+            val bubble = parent as? LinearLayout
+            if (animate && bubble?.isLaidOut == true && bubble.isShown && ValueAnimator.areAnimatorsEnabled()) {
+                expand(bubble)
+            }
         }
+    }
+
+    fun reserveTime(space: Int) {
+        val params = layoutParams as? LayoutParams ?: return
+        if (reveal != null || params.bottomMargin == space) return
+        params.bottomMargin = space
+        requestLayout()
+    }
+
+    private fun expand(bubble: LinearLayout) {
+        val params = layoutParams as? LayoutParams ?: return
+        val top = params.topMargin
+        val bottom = params.bottomMargin
+        if (top < 0 || bottom < 0) return
+        val startWidth = bubble.width
+        fullHeight = 0
+        reveal = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 200L
+            addUpdateListener {
+                val progress = it.animatedFraction
+                // 短链接会撑宽右对齐气泡，宽度也从原消息尺寸开始过渡。
+                if (telegram && startWidth in 1 until fullWidth && bubble.minimumWidth == appliedWidth) {
+                    applyWidth(bubble, startWidth + ((fullWidth - startWidth) * progress).roundToInt())
+                }
+                // 先为时间和正文分隔留出空间，剩余高度才用于显示卡片。
+                val height = ((fullHeight + top + bottom) * progress).roundToInt()
+                params.bottomMargin = minOf(bottom, height)
+                params.topMargin = (height - bottom).coerceIn(0, top)
+                visibleHeight = (height - top - bottom).coerceAtLeast(0)
+                if (progress >= 1f) reveal = null
+                requestLayout()
+            }
+        }
+        reveal?.start()
     }
 
     private fun web(data: LinkPreviewData) {

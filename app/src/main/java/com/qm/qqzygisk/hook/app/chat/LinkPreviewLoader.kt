@@ -23,8 +23,8 @@ internal object LinkPreviewLoader {
     }
 
     private class Cached(val data: LinkPreviewData?, val expiresAt: Long) {
-        fun render(card: LinkPreviewCard) {
-            if (data == null) card.hidePreview() else card.display(data)
+        fun render(card: LinkPreviewCard, animate: Boolean = false) {
+            if (data == null) card.hidePreview() else card.display(data, animate)
         }
     }
 
@@ -60,13 +60,7 @@ internal object LinkPreviewLoader {
         task.cards.add(card)
         pending[url] = task
         workers.execute {
-            val result = runCatching {
-                task.request.load(url) { first ->
-                    main.post {
-                        if (pending[url] === task) task.cards.forEach { it.display(first) }
-                    }
-                }
-            }
+            val result = runCatching { task.request.load(url) }
             main.post {
                 // 同一链接滚出又滚回时，旧任务可能比新任务更晚返回。
                 if (pending[url] !== task) return@post
@@ -75,7 +69,7 @@ internal object LinkPreviewLoader {
                 val ttl = if (data == null) 60_000L else 30 * 60_000L
                 val cached = Cached(data, SystemClock.elapsedRealtime() + ttl)
                 cache.put(url, cached)
-                task.cards.forEach(cached::render)
+                task.cards.forEach { cached.render(it, animate = true) }
                 if (data == null && result.exceptionOrNull() !is PreviewAccessRequired) {
                     Log.debug("网页预览获取失败：${result.exceptionOrNull()?.javaClass?.simpleName ?: "无网页信息"}")
                 }

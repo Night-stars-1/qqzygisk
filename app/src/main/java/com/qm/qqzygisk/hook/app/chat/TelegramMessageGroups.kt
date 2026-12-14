@@ -11,6 +11,7 @@ import com.qm.qqzygisk.hook.utils.Log
 import java.util.Collections
 import java.util.WeakHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 只在当前聊天列表的相邻行之间分组。消息绑定顺序与屏幕顺序不一定相同。 */
 internal object TelegramMessageGroups {
@@ -196,6 +197,7 @@ internal object TelegramMessageGroups {
         private val originalHeight = avatar.layoutParams.height
         private val originalOffset = avatar.translationY
         private val originalName = name.visibility
+        private val originalBubbleTop = (bubble.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin
         private val maxGap = 8f * row.resources.displayMetrics.density
         private val showAvatar = group && !outgoing && originalAvatar == View.VISIBLE
         private val showName = group && !outgoing && originalName == View.VISIBLE
@@ -248,10 +250,23 @@ internal object TelegramMessageGroups {
                 sizeAvatar(if (showAvatar) originalWidth else 1, if (showAvatar && !after) originalHeight else 1)
                 avatar.visibility = if (showAvatar && !after) View.VISIBLE else View.INVISIBLE
             }
-            name.visibility = if (showName && !before) View.VISIBLE else View.GONE
+            val visibleName = showName && !before
+            name.visibility = if (visibleName) View.VISIBLE else View.GONE
+            spaceBelowName(visibleName)
             if (after) clearOverflow()
             onGroup(before, after)
             return resized && row.isLayoutRequested
+        }
+
+        // 昵称与气泡是相邻的两个槽位。只给显示昵称的组首留间距，保留宿主已有的较大间距。
+        private fun spaceBelowName(visible: Boolean) {
+            if (!showName) return
+            val original = originalBubbleTop ?: return
+            val params = bubble.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+            val top = if (visible) maxOf(original, (4f * row.resources.displayMetrics.density).roundToInt()) else original
+            if (params.topMargin == top) return
+            params.topMargin = top
+            bubble.requestLayout()
         }
 
         private fun sizeAvatar(width: Int, height: Int) {
@@ -301,6 +316,7 @@ internal object TelegramMessageGroups {
             avatar.translationY = originalOffset
             if (originalAvatar != View.GONE) sizeAvatar(originalWidth, originalHeight)
             name.visibility = originalName
+            spaceBelowName(false)
         }
 
         override fun onViewAttachedToWindow(v: View) = schedule(row)
