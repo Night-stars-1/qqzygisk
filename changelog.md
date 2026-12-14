@@ -1,3 +1,26 @@
+# qqhook v1.42-rc.2
+
+开启 QQ 的 Telegram 风格消息后，图片与上下文字的间距更加一致，引用回复也会和正文一起显示在同一个气泡里。
+
+## 优化
+
+- 引用卡片用彩色竖线和圆角底色区分原消息与回复正文。原作者昵称加粗，较长的引用文字缩为一行，点击右上角的箭头仍可跳转到原消息。
+- 回复的发送时间优先显示在正文末行，空间不足时另起一行。引用卡片和链接预览保留与正文一致的左右边距。
+
+## 修复
+
+- 修复独立图片与相邻文字气泡之间留白过大的问题。图片上下边距与文字气泡统一，图片尺寸保持不变。
+
+## 下载
+
+预览版需手动安装，稳定版更新通道仍提供 [v1.41](https://github.com/Night-stars-1/qqzygisk/releases/tag/v1.41)。
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.42-rc.2/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.42-rc.1 到 v1.42-rc.2 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.42-rc.1...v1.42-rc.2)
+
 # qqhook v1.42-rc.1
 
 本次预览版修复了 QQ 群聊昵称紧贴消息气泡的问题，减轻了自定义链接预览加载时的画面抖动。
