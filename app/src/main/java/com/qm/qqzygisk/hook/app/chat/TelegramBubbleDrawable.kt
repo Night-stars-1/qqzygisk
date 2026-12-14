@@ -39,6 +39,7 @@ internal class TelegramBubbleDrawable(
     private val face = RectF()
     private var before = false
     private var after = false
+    val verticalInset = 1.5f * density
     private val timeInset = density * if (sent) 21 else 9
     // 文件大小和传输状态共用一行，进度条位于它们下方。
     var timeRow: TextView? = null
@@ -58,7 +59,7 @@ internal class TelegramBubbleDrawable(
         tick.rewind()
         if (bounds.isEmpty) return
         face.set(bounds)
-        face.inset(5f * density, 1.5f * density)
+        face.inset(5f * density, verticalInset)
         val r = 15f * density
         val small = 5f * density
         val tl = if (before && !outgoing) small else r

@@ -75,9 +75,15 @@ internal class LinkPreviewCard @JvmOverloads constructor(
     // MATCH_PARENT 子视图不会撑开按正文包裹的父布局，混排和回复也要给气泡留出空间。
     fun sizeBubble(bubble: LinearLayout, textWidth: Int) {
         if (bubble.minimumWidth != appliedWidth) originalWidth = bubble.minimumWidth
-        val width = maxOf(minimumWidth, textWidth) + bubble.paddingLeft + bubble.paddingRight
+        val width = maxOf(minimumWidth, textWidth) + horizontalSpace(bubble)
         fullWidth = maxOf(originalWidth, width)
         if (reveal == null) applyWidth(bubble, fullWidth)
+    }
+
+    // 回复气泡把右边距留在子项上。撑开气泡和测量卡片内容要使用同一组边距。
+    private fun horizontalSpace(bubble: LinearLayout): Int {
+        val margins = layoutParams as LayoutParams
+        return bubble.paddingLeft + bubble.paddingRight + margins.leftMargin + margins.rightMargin
     }
 
     private fun applyWidth(bubble: LinearLayout, width: Int) {
@@ -115,7 +121,7 @@ internal class LinkPreviewCard @JvmOverloads constructor(
             (video?.kind == "视频" && displayed?.thumbnail != null)
         if (needsBubbleWidth && bubble != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
             // QQ 统一宽度前已固定高度，首轮就按气泡宽度计算仓库名换行和视频封面高度。
-            var contentWidth = maxOf(fullWidth, bubble.minimumWidth) - bubble.paddingLeft - bubble.paddingRight
+            var contentWidth = maxOf(fullWidth, bubble.minimumWidth) - horizontalSpace(bubble)
             for (i in 0 until bubble.childCount) {
                 val child = bubble.getChildAt(i)
                 if (child === this) break

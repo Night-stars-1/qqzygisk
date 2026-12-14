@@ -1,11 +1,11 @@
 package com.qm.qqzygisk.hook.app.chat
 
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.text.Layout
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.RelativeLayout
 import android.widget.TextView
 import java.time.Instant
 import java.time.ZoneId
@@ -35,38 +35,71 @@ internal class TelegramMessageStyle(
     private var originalMaxWidth = -1
     private var originalMinWidth = 0
     private var originalMinHeight = 0
-    private var file: TelegramFileStyle? = null
+    private var restoreContent: (() -> Unit)? = null
+    private var reply: TelegramReplyStyle? = null
 
     fun bind(bubble: View, item: Any) {
         when (item.javaClass.name) {
             "com.tencent.mobileqq.aio.msg.FileMsgItem", "com.tencent.mobileqq.aio.msg.OnlineFileMsgItem" -> {
-                file = TelegramFileStyle(density, colors, background)
-                file?.bind(bubble)
+                val file = TelegramFileStyle(density, colors, background)
+                restoreContent = file::restore
+                file.bind(bubble)
                 return
             }
         }
-        val container = bubble.find("SelectableLinearLayout") as? LinearLayout ?: return
+        if (bindPicture(bubble)) return
+        val container = bubble.findContainer() ?: return
         val ext = container.getChildAt(0)?.takeIf { it.javaClass.simpleName == "TextExtLinearLayout" } as? LinearLayout
         val content = ext ?: container
         val first = content.getChildAt(0) ?: return
+        val quote = (first as? RelativeLayout)?.takeIf { it.javaClass.simpleName == "ReplyTextRelativeLayout" }
         // 只绘制文本、引用和混排，不给图片、语音和独立卡片额外套一层背景。
-        if (first.javaClass.simpleName != "SelectableFasterTextView" && !content.hasMessageText()) return
+        if (quote == null && first.javaClass.simpleName != "SelectableFasterTextView" && !content.hasMessageText()) return
         body = content
-        if (ext != null) {
-            plain = first
-            originalMaxWidth = (first as? TextView)?.maxWidth ?: -1
-            originalMinWidth = first.minimumWidth
-            originalMinHeight = first.minimumHeight
-        }
         remember(content)
-        plain?.let(::remember)
-        val quote = content.find("ReplyTextRelativeLayout")
         if (quote != null) {
-            remember(quote)
-            quote.background = rounded(colors.inset, 5)
-            quote.setPadding(dp(7), dp(4), dp(6), dp(4))
+            val style = TelegramReplyStyle(density, colors)
+            reply = style
+            restoreContent = style::restore
+            style.bind(quote)
+            // 引用摘要也是 AIOMsgTextView。只处理引用区之后、属于回复正文的直接子项。
+            for (i in 1 until content.childCount) {
+                val child = content.getChildAt(i)
+                if (child.javaClass.simpleName !in textTypes) continue
+                if (i == 1 && (2 until content.childCount).all { content.getChildAt(it) is LinkPreviewCard }) {
+                    plain = child
+                } else {
+                    remember(child)
+                    child.setPadding(0, 0, 0, 0)
+                }
+            }
+        } else if (ext != null) {
+            plain = first
+        }
+        plain?.let { text ->
+            remember(text)
+            originalMaxWidth = (text as? TextView)?.maxWidth ?: -1
+            originalMinWidth = text.minimumWidth
+            originalMinHeight = text.minimumHeight
         }
         refresh()
+    }
+
+    // 只匹配独立图片。引用缩略图、混排图片和文件封面沿用各自的布局。
+    private fun bindPicture(bubble: View): Boolean {
+        val holder = (bubble as? ViewGroup)?.getChildAt(0) as? RelativeLayout ?: return false
+        if (holder.childCount != 1) return false
+        val image = holder.getChildAt(0)
+        if (image.javaClass.simpleName != "RoundBubbleImageView") return false
+        val original = image.layoutParams as? RelativeLayout.LayoutParams ?: return false
+        val inset = background.verticalInset.roundToInt()
+        val adjusted = RelativeLayout.LayoutParams(original).apply {
+            topMargin = inset
+            bottomMargin = inset
+        }
+        restoreContent = { if (image.layoutParams === adjusted) image.layoutParams = original }
+        image.layoutParams = adjusted
+        return true
     }
 
     fun refresh() {
@@ -103,7 +136,13 @@ internal class TelegramMessageStyle(
         }
         // 时间从文字末尾移到卡片下方时，把新增的留白也放进展开范围。
         preview?.reserveTime(if (time.isEmpty()) 0 else dp(20) - bottom)
+        // QQ 会将引用区拉伸到父容器右边缘。右侧留白统一放在各子项上，时间只影响正文。
+        reply?.let {
+            it.alignBody(content, text, right)
+            right = 0
+        }
         content.setPadding(side, dp(8), right, bottom)
+        if (reply != null) preview?.sizeBubble(content, 0)
     }
 
     private fun measureTextEnd(text: View, limit: Int): Int? {
@@ -137,8 +176,9 @@ internal class TelegramMessageStyle(
     fun joined(previous: Boolean, following: Boolean) = background.joined(previous, following)
 
     fun restore() {
-        file?.restore()
-        file = null
+        restoreContent?.invoke()
+        restoreContent = null
+        reply = null
         plain?.let { text ->
             if (text.minimumWidth != originalMinWidth) text.minimumWidth = originalMinWidth
             if (text.minimumHeight != originalMinHeight) text.minimumHeight = originalMinHeight
@@ -164,10 +204,10 @@ internal class TelegramMessageStyle(
         }
     }
 
-    private fun View.find(simple: String): View? {
-        if (javaClass.simpleName == simple) return this
+    private fun View.findContainer(): LinearLayout? {
+        if (this is LinearLayout && javaClass.simpleName in containers) return this
         if (this !is ViewGroup || this is LinkPreviewCard) return null
-        for (i in 0 until childCount) getChildAt(i).find(simple)?.let { return it }
+        for (i in 0 until childCount) getChildAt(i).findContainer()?.let { return it }
         return null
     }
 
@@ -177,16 +217,12 @@ internal class TelegramMessageStyle(
         return this is ViewGroup && (0 until childCount).any { getChildAt(it).hasMessageText() }
     }
 
-    private fun rounded(tint: Int, radius: Int) = GradientDrawable().apply {
-        cornerRadius = radius * density
-        setColor(tint)
-    }
-
     private fun dp(value: Int) = (value * density).roundToInt()
 
     companion object {
         const val SIDE_DP = 15
-        private val textTypes = setOf("AIOMsgTextView", "SelectableTextView", "QUIBlendTextView")
+        private val containers = setOf("SelectableLinearLayout", "AIOReplyLinearLayout")
+        private val textTypes = setOf("AIOMsgTextView", "SelectableFasterTextView", "SelectableTextView", "QUIBlendTextView")
         private val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
 }
