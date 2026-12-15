@@ -5,10 +5,12 @@ import android.widget.Toast
 import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.base.SettingData
+import com.qm.qqzygisk.hook.app.chat.ChatImageSource
 import com.qm.qqzygisk.hook.app.chat.ChatMenu
 import com.qm.qqzygisk.hook.app.chat.ChatMenuPosition
 import com.qm.qqzygisk.hook.app.chat.ChatMenuType
 import com.qm.qqzygisk.hook.app.chat.NtImageRkeyProvider
+import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
 import com.qm.qqzygisk.hook.app.chat.SaveImagePanel
 import com.qm.qqzygisk.hook.app.chat.MiniAppCards
 import com.qm.qqzygisk.hook.app.chat.MiniAppInfoDialog
@@ -39,9 +41,10 @@ object ChatMenuHooker : BaseHooker() {
             type = ChatMenuType.Pic,
             icon = R.drawable.ic_save,
             visible = { enabled },
+            matches = { NtMsgAccess.invokeNoArg(it, "getIsFlashPic") != true },
             position = ChatMenuPosition.Front,
         ) { context, element ->
-            openSavePanel(context, element)
+            openSavePanel(context, element as ChatImageSource)
         }
         // 信息查看有独立开关，不受“保存图片”或 B 站卡片转换开关控制。
         ChatMenu.addMenuItem(
@@ -67,64 +70,13 @@ object ChatMenuHooker : BaseHooker() {
 
     private fun openSavePanel(
         context: Context,
-        picElement: Any,
+        source: ChatImageSource,
     ) {
         runCatching {
-            SaveImagePanel.show(context, resolveImageUrls(picElement))
+            SaveImagePanel.show(context, imageLoader = source::load)
         }.onFailure {
             Log.error("打开图片面板失败", it)
             Toast.makeText(context, "无法打开图片面板", Toast.LENGTH_SHORT).show()
         }
     }
-
-    private fun resolveImageUrls(picElement: Any): List<String> {
-        val originUrl = invokeStringGetter(picElement, "getOriginImageUrl").orEmpty()
-        val candidates =
-            when {
-                originUrl.startsWith("https://") || originUrl.startsWith("http://") -> {
-                    listOf(originUrl)
-                }
-
-                originUrl.startsWith("/download") -> {
-                    val ntUrl = "https://multimedia.nt.qq.com.cn$originUrl"
-                    val signedUrl =
-                        if (originUrl.contains("rkey=")) {
-                            ntUrl
-                        } else {
-                            NtImageRkeyProvider.get(originUrl)?.let { appendRkey(ntUrl, it) }
-                        }
-                    listOfNotNull(signedUrl, ntUrl)
-                }
-
-                originUrl.startsWith("/") -> {
-                    listOf("https://gchat.qpic.cn$originUrl")
-                }
-
-                else -> {
-                    emptyList()
-                }
-            }
-        return candidates.distinct()
-    }
-
-    private fun appendRkey(
-        imageUrl: String,
-        rkey: String,
-    ): String {
-        val separator =
-            when {
-                imageUrl.endsWith('?') || imageUrl.endsWith('&') -> ""
-                imageUrl.contains('?') -> "&"
-                else -> "?"
-            }
-        return imageUrl + separator + rkey.removePrefix("?").removePrefix("&")
-    }
-
-    private fun invokeStringGetter(
-        instance: Any,
-        methodName: String,
-    ): String? =
-        runCatching {
-            instance.javaClass.getMethod(methodName).invoke(instance) as? String
-        }.getOrNull()
 }

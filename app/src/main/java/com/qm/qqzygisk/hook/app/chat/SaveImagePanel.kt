@@ -72,7 +72,7 @@ data class ImagePanelAction(
  */
 class SaveImagePanel private constructor(
     private val context: Context,
-    private val imageUrls: List<String>,
+    private val imageLoader: (() -> ImageDownloader.DownloadedImage)?,
     private val actions: List<ImagePanelAction>,
     initialActionId: String?,
     private val onActionSelected: ((String) -> Unit)?,
@@ -105,6 +105,8 @@ class SaveImagePanel private constructor(
     private var emptyHint: TextView? = null
     private var previewView: ImageView? = null
     private var previewProgress: ProgressBar? = null
+    private var previewRetry: TextView? = null
+    private var previewThread: Thread? = null
     private var panelDialog: Dialog? = null
     private var deleteFolderButton: ImageButton? = null
     private var createFolderButton: ImageButton? = null
@@ -171,7 +173,7 @@ class SaveImagePanel private constructor(
     private var bindEntryImageGeneration = -1
     @Volatile
     private var closed = false
-    private val browseOnly get() = imageUrls.isEmpty()
+    private val browseOnly get() = imageLoader == null
 
     fun show() {
         val dialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
@@ -180,6 +182,10 @@ class SaveImagePanel private constructor(
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             closed = true
+            previewThread?.interrupt()
+            previewThread = null
+            previewView?.let(AnimatedImageLoader::clear)
+            pending[0] = null
             imageGeneration++
             folderGeneration++
             imageListRequestId++
@@ -276,6 +282,13 @@ class SaveImagePanel private constructor(
                 outlineProvider = roundedOutline(context.dp(20).toFloat())
             }
             previewProgress = ProgressBar(context)
+            previewRetry = TextView(context).apply {
+                text = "图片加载失败，点击重试"
+                setTextColor(colors.primary)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                setOnClickListener { loadPreview() }
+            }
             val previewBox = FrameLayout(context).apply {
                 addView(
                     previewView,
@@ -288,6 +301,10 @@ class SaveImagePanel private constructor(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.CENTER,
                     ),
+                )
+                addView(
+                    previewRetry,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
                 )
             }
             root.addView(
@@ -1800,29 +1817,34 @@ class SaveImagePanel private constructor(
     }
 
     private fun loadPreview() {
+        val load = imageLoader ?: return
         val preview = previewView ?: return
         val progress = previewProgress ?: return
-        if (imageUrls.isEmpty()) {
-            progress.visibility = View.GONE
-            return
-        }
-        Thread({
-            val result = runCatching { ImageDownloader.fetch(imageUrls) }
-            preview.post {
+        if (closed || previewThread != null) return
+        progress.visibility = View.VISIBLE
+        previewRetry?.visibility = View.GONE
+        // 每次重试都从原消息重新加载。网络请求和解码不占用主线程或目录扫描线程。
+        previewThread = Thread({
+            val result = runCatching {
+                val image = load()
+                if (closed) return@Thread
+                val drawable = AnimatedImageLoader.decode(image.bytes, maxSize = 720) ?: error("图片无法解码")
+                image to drawable
+            }
+            if (!closed) postToPanel {
+                previewThread = null
                 progress.visibility = View.GONE
-                val downloaded = result.getOrNull()
-                val drawable = downloaded?.let { AnimatedImageLoader.decode(it.bytes, maxSize = 720) }
-                if (drawable != null) {
-                    pending[0] = downloaded
+                result.onSuccess { (image, drawable) ->
+                    pending[0] = image
                     AnimatedImageLoader.bind(preview, drawable)
-                } else {
-                    preview.setImageResource(android.R.drawable.ic_menu_report_image)
-                }
-                result.exceptionOrNull()?.let {
-                    Log.error("加载聊天图片预览失败（${imageUrls.size} 个候选地址）", it)
+                    Log.debug("聊天原图预览就绪")
+                }.onFailure {
+                    // 网络异常可能带有完整下载链接，不将它写入日志。
+                    Log.warn("加载聊天图片预览失败 (${it.javaClass.simpleName})")
+                    previewRetry?.visibility = View.VISIBLE
                 }
             }
-        }, "QQZygisk-ImagePreview").start()
+        }, "QQZygisk-ImagePreview").also { it.start() }
     }
 
     private fun showCreateFolder() {
@@ -1891,7 +1913,8 @@ class SaveImagePanel private constructor(
         val image = pending[0]
         val folder = selected[0]
         if (image == null) {
-            Toast.makeText(context, "图片还在加载，请稍后再试", Toast.LENGTH_SHORT).show()
+            if (previewThread == null) loadPreview()
+            else Toast.makeText(context, "图片还在加载，请稍后再试", Toast.LENGTH_SHORT).show()
             return
         }
         if (folder == null) {
@@ -2043,7 +2066,7 @@ class SaveImagePanel private constructor(
 
         fun show(
             host: Context,
-            imageUrls: List<String> = emptyList(),
+            imageLoader: (() -> ImageDownloader.DownloadedImage)? = null,
             actions: List<ImagePanelAction> = emptyList(),
             initialActionId: String? = null,
             onActionSelected: ((String) -> Unit)? = null,
@@ -2056,7 +2079,7 @@ class SaveImagePanel private constructor(
             val themed = ModuleContext(host, R.style.Theme_QQZygisk_MaterialDialog, moduleLoader)
             SaveImagePanel(
                 themed,
-                imageUrls,
+                imageLoader,
                 actions,
                 initialActionId,
                 onActionSelected,

@@ -76,7 +76,7 @@ object ChatMenu {
      * @param icon 菜单图标资源 id
      * @param position 插在现有菜单前面还是后面，默认后面
      * @param matches 按匹配到的消息/元素内容判断是否显示，避免把专用操作加到其它卡片上
-     * @param onClick 点击回调，参数为菜单 Context 和匹配到的内容对象
+     * @param onClick 点击回调，图片传递包含原消息的 [ChatImageSource]，其他类型传递匹配到的内容
      */
     fun addMenuItem(
         title: String,
@@ -180,7 +180,7 @@ object ChatMenu {
         visibleEntries.forEach { entry ->
             val clickTarget = when (entry.type) {
                 ChatMenuType.Any -> message.takeIf(entry.matches) ?: return@forEach
-                else -> findMessageElement(message, entry.type.resolveClass(), entry.matches) ?: return@forEach
+                else -> findMessageElement(message, entry) ?: return@forEach
             }
             val item = ChatMenuItemFactory.create(
                 baseClass = baseClass,
@@ -205,7 +205,8 @@ object ChatMenu {
         items.addAll(backItems)
     }
 
-    private fun findMessageElement(message: Any, elementType: Class<*>, matches: (Any) -> Boolean): Any? {
+    private fun findMessageElement(message: Any, entry: MenuEntry): Any? {
+        val elementType = entry.type.resolveClass()
         val getMsgRecord = msgRecordMethods[message.javaClass]
             ?: message.javaClass.getMethod("getMsgRecord").also {
                 msgRecordMethods[message.javaClass] = it
@@ -225,7 +226,10 @@ object ChatMenu {
                 }.also {
                     elementGetterMethods[getterKey] = it
                 }
-            getElement.invoke(element)?.let { if (matches(it)) return it }
+            val content = getElement.invoke(element) ?: return@forEach
+            if (!entry.matches(content)) return@forEach
+            // 下载原图需要对应的 MsgElement，混排中不能重新取第一条消息元素。
+            return if (entry.type == ChatMenuType.Pic) ChatImageSource(message, element, content) else content
         }
         return null
     }
@@ -238,7 +242,7 @@ object ChatMenu {
     }
 
     private fun findMenuItemBaseClass(itemClass: Class<*>): Class<*> {
-        var candidate = itemClass.superclass
+        var candidate: Class<*>? = itemClass.superclass
         while (candidate != null) {
             val hasExpectedConstructor = candidate.declaredConstructors.any {
                 it.parameterCount == 1 &&
