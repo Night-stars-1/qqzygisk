@@ -22,6 +22,7 @@ import com.qm.qqzygisk.hook.app.hooker.EmotionToPicHooker
 import com.qm.qqzygisk.hook.app.hooker.LinkPreviewHooker
 import com.qm.qqzygisk.hook.app.hooker.MsgFontHooker
 import com.qm.qqzygisk.hook.app.hooker.QQPatchBlockHooker
+import com.qm.qqzygisk.hook.app.hooker.QQShowAvatarHooker
 import com.qm.qqzygisk.hook.app.hooker.RecalledBadgeHooker
 import com.qm.qqzygisk.hook.app.hooker.RepeaterHooker
 import com.qm.qqzygisk.hook.app.hooker.SettingHooker
@@ -194,6 +195,7 @@ object QQEntry {
         ChineseSimplifyHooker.load()
         DefaultBubbleHooker.load()
         TelegramChatHooker.load()
+        QQShowAvatarHooker.load()
         LinkPreviewHooker.load()
     }
 

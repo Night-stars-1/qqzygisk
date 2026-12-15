@@ -63,11 +63,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.qm.qqzygisk.hook.app.QQEntry.settings
+import com.qm.qqzygisk.hook.app.base.SettingData
 import com.qm.qqzygisk.hook.app.host.HostType
 import com.qm.qqzygisk.hook.app.chat.ImageDirectoryGrants
 import com.qm.qqzygisk.hook.app.chat.ImageFolderStore
 import com.qm.qqzygisk.hook.app.hooker.AtMemberOrderHooker
 import com.qm.qqzygisk.hook.app.hooker.EmoticonButtonHooker
+import com.qm.qqzygisk.hook.app.hooker.QQShowAvatarHooker
+import com.qm.qqzygisk.hook.app.hooker.TelegramChatHooker
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.ui.component.setting.SettingSwitch
 
@@ -126,6 +129,23 @@ fun SettingView() {
 }
 
 @Composable
+private fun settingSwitch(setting: SettingData): Boolean {
+    var enabled by remember(setting.key) {
+        mutableStateOf(HookSettings.isEnabled(setting.key, setting.defaultEnabled))
+    }
+    SettingSwitch(
+        title = setting.name,
+        description = setting.description,
+        checked = enabled,
+        onCheckedChange = { checked ->
+            HookSettings.setEnabled(setting.key, checked)
+            enabled = checked
+        },
+    )
+    return enabled
+}
+
+@Composable
 private fun MainSettings(
     modifier: Modifier = Modifier,
     onOpenPathSettings: () -> Unit,
@@ -141,20 +161,10 @@ private fun MainSettings(
             settings
         }
         availableSettings.forEach { setting ->
-            var isEnabled by remember(setting.key) {
-                mutableStateOf(
-                    HookSettings.isEnabled(setting.key, setting.defaultEnabled)
-                )
+            val enabled = settingSwitch(setting)
+            if (setting.key == TelegramChatHooker.key) {
+                settingSwitch(QQShowAvatarHooker.setting(enabled))
             }
-            SettingSwitch(
-                title = setting.name,
-                description = setting.description,
-                checked = isEnabled,
-                onCheckedChange = { enabled ->
-                    HookSettings.setEnabled(setting.key, enabled)
-                    isEnabled = enabled
-                }
-            )
         }
         if (ImageFolderStore.hostType == HostType.QQ) {
             AtMemberOrderSetting()
