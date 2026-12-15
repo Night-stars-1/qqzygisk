@@ -1,3 +1,25 @@
+# qqhook v1.43
+
+现在可以让 QQ 聊天消息旁只显示普通头像。使用 Telegram 风格时，你和对方交替发送的消息也更容易区分。
+
+## 新增
+
+- 在 QQ 的 **设置 → QQ Zygisk → 隐藏 QQ 秀头像** 中开启后，消息旁只显示普通头像，账号的 QQ 秀设置保持不变。
+- Telegram 风格默认隐藏 QQ 秀头像，普通风格默认沿用 QQ 的显示设置。两种风格分别保存你的选择，重新进入聊天后生效。
+
+## 优化
+
+- Telegram 风格下，交替收发的相邻消息之间至少留出 10 dp。群昵称上方和上一条消息底部已有的留白都计入间距。
+- 同一个人连续发送的消息仍保持紧凑。两条消息之间已有时间条或系统提示时，不再额外增加间距。
+
+## 下载
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.43/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.42 到 v1.43 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.42...v1.43)
+
 # qqhook v1.42
 
 本次更新适配 QQ 9.3.95，修复默认气泡失效和长按保存图片时预览加载失败的问题。Telegram 风格的图文消息、引用回复和文件卡片也更紧凑。
