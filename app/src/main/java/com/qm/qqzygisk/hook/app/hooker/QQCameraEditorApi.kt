@@ -1,15 +1,18 @@
 package com.qm.qqzygisk.hook.app.hooker
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Parcelable
 import android.os.SystemClock
+import com.qm.qqzygisk.hook.app.QQMethodCode
 import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.utils.HostClassScanner
 import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.ShapeSelector
+import com.v7878.dex.immutable.MethodId
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -47,10 +50,8 @@ internal object QQCameraEditorApi {
     /** builder 的拍照数量参数，QIM 固定传 1。 */
     private const val PHOTO_COUNT = 1
 
-    // 两个 `(int)->builder` 方法无法按类型区分，宿主的三个已测版本都稳定使用这两个短名，
-    // 但下面仍按完整签名 `(int)->builder` 定位，不按“两个 int 方法任取其一”。
-    private const val PHOTO_COUNT_SETTER = "i"
-    private const val SUB_BUSINESS_SETTER = "k"
+    private const val CAPTURE_UNIT = "com.tencent.aelight.camera.ae.AEPituCameraUnit"
+    const val SUB_BUSINESS_KEY = "qq_sub_business_id"
 
     /**
      * 一次成功解析得到的全部反射目标。
@@ -321,41 +322,8 @@ internal object QQCameraEditorApi {
                 method.parameterTypes.size == 1 &&
                 method.parameterTypes[0] == intType
         }
-        val intSetterSignatures = intSetters.joinToString(" | ", limit = 6) {
-            ShapeSelector.signature(it)
-        }
-
-        // 两个 `(int)->builder` 方法按类型完全同形，只能按已实证的短名区分；
-        // 短名变化时直接失败并列出全部候选，绝不任取其一。
-        fun intSetter(name: String, label: String): Method {
-            val pick = ShapeSelector.pickUnique(
-                "$label ${builderClass.name}.$name(int)->${builderClass.name}",
-                intSetters,
-                ShapeSelector::signature,
-            ) { it.name == name }
-            return when (pick) {
-                is ShapeSelector.Pick.Found -> pick.value.apply { isAccessible = true }
-                is ShapeSelector.Pick.Rejected -> error(
-                    "${pick.reason}" +
-                        "(builder 的 (int)->builder 方法: $intSetterSignatures)",
-                )
-            }
-        }
-
-        if (intSetters.size != 2) {
-            Log.warn(
-                "builder (int)->builder 方法数量为 ${intSetters.size}，按短名 " +
-                    "$PHOTO_COUNT_SETTER/$SUB_BUSINESS_SETTER 定位: $intSetterSignatures",
-            )
-        }
-
-        val builderPhotoCountSetter = intSetter(PHOTO_COUNT_SETTER, "builder 拍照数量 setter")
-        val builderSubBusinessSetter = intSetter(SUB_BUSINESS_SETTER, "builder 子业务 setter")
-        Log.debug(
-            "builder int setters: 拍照数量=${ShapeSelector.signature(builderPhotoCountSetter)} " +
-                "子业务=${ShapeSelector.signature(builderSubBusinessSetter)} " +
-                "全部候选=$intSetterSignatures",
-        )
+        val (builderPhotoCountSetter, builderSubBusinessSetter) =
+            resolveIntSetters(loader, photoResultClass, intSetters)
 
         return Contract(
             loader = loader,
@@ -374,6 +342,36 @@ internal object QQCameraEditorApi {
             builderSubBusinessSetter = builderSubBusinessSetter,
             jumpMethod = jumpMethod,
         )
+    }
+
+    /**
+     * 对照 QQ 自己的拍照成功回调。构建同一份照片配置时先写拍照数量，再把
+     * Intent.getIntExtra("qq_sub_business_id", …) 的结果交给子业务 setter。
+     */
+    private fun resolveIntSetters(
+        loader: ClassLoader,
+        photo: Class<*>,
+        setters: List<Method>,
+    ): Pair<Method, Method> {
+        val unit = loadStable(loader, CAPTURE_UNIT)
+        val code = QQMethodCode(unit)
+        val getExtra = MethodId.of(Intent::class.java.getMethod("getIntExtra", String::class.java, Integer.TYPE))
+        val byId = setters.associateBy { MethodId.of(it) }
+        val matches = unit.declaredMethods.asSequence().filter {
+            !Modifier.isStatic(it.modifiers) && ShapeSelector.matches(it, listOf(photo), Void.TYPE)
+        }.flatMap { method ->
+            code.references(method).asSequence().windowed(4).mapNotNull { (count, key, read, business) ->
+                if (key != SUB_BUSINESS_KEY || read != getExtra || count == business) return@mapNotNull null
+                val photoSetter = byId[count] ?: return@mapNotNull null
+                val businessSetter = byId[business] ?: return@mapNotNull null
+                photoSetter to businessSetter
+            }
+        }.distinct().toList()
+        val pair = matches.singleOrNull()
+            ?: error("QQ 拍照数量与子业务设置方法匹配到 ${matches.size} 组，预期唯一")
+        pair.first.isAccessible = true
+        pair.second.isAccessible = true
+        return pair
     }
 
     /**

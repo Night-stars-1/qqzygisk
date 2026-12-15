@@ -47,7 +47,6 @@ object SystemCameraHooker : BaseHooker() {
     private const val KEY_CAMERA_PREFER_ID = "key_camera_prefer_id"
     private const val KEY_AIO_CLASS = "ARG_AIO_CLASS"
     private const val KEY_SESSION_INFO = "ARG_SESSION_INFO"
-    private const val KEY_QQ_SUB_BUSINESS_ID = "qq_sub_business_id"
     private const val PHOTO_SINGLE_PATH = "PhotoConst.SINGLE_PHOTO_PATH"
     private const val INPUT_FULL_SCREEN_MODE = "input_full_screen_mode"
     private const val INPUT_FULL_SCREEN_RESULT = "input_full_screen_mode_result"
@@ -289,7 +288,7 @@ object SystemCameraHooker : BaseHooker() {
                     ?.takeIf { it.isNotEmpty() }
                     ?: activity.javaClass.name,
                 sessionInfo = sessionInfo,
-                qqSubBusinessId = session.launchIntent.getIntExtra(KEY_QQ_SUB_BUSINESS_ID, 0),
+                qqSubBusinessId = session.launchIntent.getIntExtra(QQCameraEditorApi.SUB_BUSINESS_KEY, 0),
             )
             session.phase = BypassPhase.EDITOR
             Log.info("Opening QQ image editor without QIM activity: ${session.outputFile}")

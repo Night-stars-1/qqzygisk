@@ -6,9 +6,15 @@ import android.content.ContextWrapper
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import com.qm.qqzygisk.hook.app.QQMethodCode
+import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
+import com.v7878.dex.Opcode
+import com.v7878.dex.immutable.MethodId
+import com.v7878.dex.immutable.TypeId
 import org.json.JSONObject
 import java.lang.reflect.Constructor
+import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
@@ -19,19 +25,18 @@ import java.util.concurrent.ConcurrentHashMap
  * 用宿主自己的模板卡片通路渲染普通网页卡片。
  *
  * 宿主链路（qq1/qq2/qq3 均已核对）：
- * `QRoute.api(ITemplateMsgApi).createTemplateMsgView(context)` 得到宿主 `template.b`
- * （实现 `...template.share.TemplateMsgView`），`template.h` 由整段卡片 JSON 装配，
- * 再由宿主自己的挂起绑定方法 `b.m0(info, targetWidth, continuation)` 在
+ * 从 `ITemplateMsgApi` 的视图工厂返回类型定位模板接口，再从挂起绑定方法的首参
+ * 得到接收整段卡片 JSON 的信息类。宿主的绑定方法在
  * `Dispatchers.Main` 上调用宿主模板引擎绘制（`TemplateMsgView$show$2` → `com.tencent.qqnt.rich`）。
  *
- * 首帧：宿主 m0 里是 `BuildersKt.withContext(Dispatchers.getMain(), show$2, continuation)`。
+ * 首帧：宿主绑定方法里是 `BuildersKt.withContext(Dispatchers.getMain(), show$2, continuation)`。
  * 只有 continuation 上下文本身就带同一个 Main 拦截器，kotlinx 才走未派发快路径
  * （`startUndispatchedOrReturn`），在当次主线程调用栈内画完并同步返回；若上下文为空，
  * 绘制会被 post 到主线程队列，首次绑定返回空视图、下一轮消息才长高，列表随高度变化弹一下。
  * 因此本类要求 [create] 在主线程调用，并让代理 continuation 返回宿主自己的 Main dispatcher。
  *
  * 目标模板用的是宿主**内置**图文模板 `com.tencent.tuwen.lua;news`
- * （`...component.template.template.b` 静态注册，模板 JSON 的 `templateId` 为
+ * （宿主模板组件静态注册，模板 JSON 的 `templateId` 为
  * `com.tencent.tuwen`，数据绑定就是 `$$title` / `$$desc` / `$$preview` / `$$jumpUrl`）。
  * 而 `com.tencent.structmsg;news` 不在内置表里、宿主 fallback 配置
  * （`TemplateMsgFallbackConfigParser`，config id 107203）默认又是空表，
@@ -54,7 +59,7 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
     /**
      * 宿主生成的卡片视图。
      *
-     * [release] 采用宿主自己的复用方式（`TemplateMsgView.m0` 每次绑定前同样是
+     * [release] 采用宿主自己的复用方式（`TemplateMsgView` 每次绑定前同样是
      * `removeAllViews()`）：清空宿主模板引擎绘制的子 View 并脱离父容器，宿主模板视图
      * 本身没有更进一步的公开释放接口。
      */
@@ -159,13 +164,7 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
         HostCard(json.toString(), jumpUrl)
     }.getOrNull()
 
-    /**
-     * 解析宿主模板通路。
-     *
-     * `template.h` 的整包 JSON 解析方法在 qq1/qq2/qq3 均名为 `o(String)`（三个 APK 一致），
-     * 同类签名还有 p/q/t/u/r 五个单字段 setter，因此按已核对的名字 + 形状双重确认，
-     * 不做运行期试探调用。
-     */
+    /** 解析成功后才复用宿主模板通路。 */
     private fun resolve(): Shape? {
         val resolved = atStage("resolve-template-api") { resolveOrThrow() } ?: return null
         shape = resolved
@@ -174,18 +173,18 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
 
     private fun resolveOrThrow(): Shape {
         val apiType = hostClass(TEMPLATE_MSG_API)
-        val viewType = hostClass(TEMPLATE_VIEW_TYPE)
-        val infoType = hostClass(TEMPLATE_INFO)
         val api = qRouteApi(apiType) ?: error("QRoute 未初始化")
         val createView = apiType.methods.single {
-            it.parameterCount == 1 && it.parameterTypes[0] == Context::class.java && it.returnType == viewType
+            !Modifier.isStatic(it.modifiers) && it.parameterCount == 1 &&
+                it.parameterTypes[0] == Context::class.java && !it.returnType.isPrimitive
         }
+        val viewType = createView.returnType
         val asView = viewType.methods.single {
             it.parameterCount == 0 && View::class.java.isAssignableFrom(it.returnType)
         }
         val bind = viewType.methods.single {
             it.returnType == Any::class.java && it.parameterCount == 3 &&
-                it.parameterTypes[0] == infoType &&
+                !Modifier.isStatic(it.modifiers) && !it.parameterTypes[0].isPrimitive &&
                 it.parameterTypes[1] == Integer::class.java &&
                 it.parameterTypes[2].isInterface
         }
@@ -195,17 +194,17 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
         continuationType.getMethod("resumeWith", Any::class.java)
         val contextType = continuationType.getMethod("getContext").returnType
         val coroutinePackage = contextType.`package`!!.name
+        val infoType = bind.parameterTypes[0]
         val infoConstructor = infoType.getDeclaredConstructor().apply { isAccessible = true }
-        val infoParser = infoType.getDeclaredMethod("o", String::class.java).apply {
-            check(returnType == Void.TYPE && !Modifier.isStatic(modifiers))
-            isAccessible = true
+        val infoParser = HostTargetCache.resolve("qq-template-json", loader) { targets ->
+            targets.method("parse") { findInfoParser(infoType) }
         }
         val suspended = hostClass("$coroutinePackage.intrinsics.IntrinsicsKt")
             .getMethod("getCOROUTINE_SUSPENDED")
             .invoke(null) ?: error("缺少 COROUTINE_SUSPENDED")
         // 宿主模板的绘制段是 `BuildersKt.withContext(Dispatchers.getMain(), show$2, continuation)`。
         // 只要 continuation 的上下文里已经是同一个 Main dispatcher，withContext 就走未派发
-        // 快路径，在调用线程原地执行 show$2（它没有挂起点），m0 返回时视图即完整；
+        // 快路径，在调用线程原地执行 show$2（它没有挂起点），绑定返回时视图即完整；
         // 上下文若是 EmptyCoroutineContext，则退化为派发到主线程消息队列，当次返回空视图，
         // 下一轮主线程消息才长高。故这里返回宿主自己的 Main dispatcher。
         // 类名只从宿主上下文包派生（`kotlin.coroutines` → `kotlinx.coroutines`），
@@ -231,6 +230,17 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
         return library + "x." + coroutinePackage.substringAfterLast('.') + ".Dispatchers"
     }
 
+    /** 同签名还有多个单字段 setter，整卡解析会创建 JSONObject 并读取这些模板键。 */
+    private fun findInfoParser(infoType: Class<*>): Method {
+        val code = QQMethodCode(infoType)
+        val json = MethodId.of(JSONObject::class.java.getConstructor(String::class.java))
+        return infoType.declaredMethods.single {
+            !Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE &&
+                it.parameterCount == 1 && it.parameterTypes[0] == String::class.java &&
+                code.references(it).containsAll(listOf(json, "app", "view", "meta"))
+        }
+    }
+
     private fun qRouteApi(apiType: Class<*>): Any? {
         val qRoute = Class.forName(Q_ROUTE, false, loader)
         val method = qRoute.getDeclaredMethod("api", Class::class.java).apply { isAccessible = true }
@@ -243,7 +253,7 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
      *
      * [Shape.mainContext] 是宿主 `Dispatchers.getMain()` 的原对象；把它作为代理上下文，
      * 宿主 `withContext(Main)` 才会命中“同一拦截器”的未派发快路径，在主线程调用栈内
-     * 完成绘制并让 `m0` 同步返回完整视图。这里不引用模块自己的协程类型或调度实现。
+     * 完成绘制并让绑定方法同步返回完整视图。这里不引用模块自己的协程类型或调度实现。
      */
     private fun continuation(shape: Shape, onComplete: () -> Unit): Any {
         val handler = java.lang.reflect.InvocationHandler { proxy, method, args ->
@@ -319,9 +329,8 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
         runCatching { jump.jumpUrl.invoke(jump.api, url, null, anchor.context.findActivity(), extra) }
     }
 
-    private fun resolveJump(): JumpShape? = runCatching {
+    private fun resolveJump(): JumpShape? = atStage("resolve-jump") {
         val apiType = Class.forName(ARK_API, false, loader)
-        val extraType = Class.forName(ARK_EXTRA, false, loader)
         val api = qRouteApi(apiType) ?: return null
         val jumpUrl = apiType.methods.single {
             it.name == JUMP_URL &&
@@ -329,20 +338,41 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
                 it.parameterTypes[0] == String::class.java &&
                 it.parameterTypes[1].name == "com.tencent.qqnt.kernel.nativeinterface.MsgRecord" &&
                 it.parameterTypes[2] == Activity::class.java &&
-                it.parameterTypes[3] == extraType &&
+                !it.parameterTypes[3].isPrimitive &&
                 it.returnType == Boolean::class.javaPrimitiveType
         }
+        val extraType = jumpUrl.parameterTypes[3]
         val extraConstructor = extraType.getDeclaredConstructor().apply { isAccessible = true }
-        // AIO 默认跳转使用这两个已核对的 setter；未知协议不安装可点击卡片。
-        val setApp = extraType.getMethod("f", String::class.java)
-        val setBiz = extraType.getMethod("g", String::class.java)
+        val (setApp, setBiz) = HostTargetCache.resolve("qq-template-jump", loader) { targets ->
+            val setters by lazy { findJumpSetters(extraConstructor) }
+            targets.method("app") { setters.first } to targets.method("biz") { setters.second }
+        }
         JumpShape(api, jumpUrl) {
             extraConstructor.newInstance().also { extra ->
                 setApp.invoke(extra, TEMPLATE_APP)
                 setBiz.invoke(extra, "")
             }
         }
-    }.getOrNull()
+    }
+
+    /** app 是构造时已初始化的字符串，biz 是可空字符串。只匹配各自写入的实例字段。 */
+    private fun findJumpSetters(constructor: Constructor<*>): Pair<Method, Method> {
+        val type = constructor.declaringClass
+        val code = QQMethodCode(type)
+        val owner = TypeId.of(type)
+        val string = TypeId.of(String::class.java)
+        fun writes(method: Executable) =
+            code.instanceFields(method, Opcode.IPUT_OBJECT)
+                .filter { it.declaringClass == owner && it.type == string }.toSet()
+
+        val initialized = writes(constructor)
+        val setters = type.declaredMethods.filter {
+            Modifier.isPublic(it.modifiers) && !Modifier.isStatic(it.modifiers) &&
+                it.returnType == Void.TYPE && it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
+        }.mapNotNull { method -> writes(method).singleOrNull()?.let { field -> method to field } }
+        return setters.single { it.second in initialized }.first to
+            setters.single { it.second !in initialized }.first
+    }
 
     private fun Context.findActivity(): Activity? {
         var current: Context? = this
@@ -391,8 +421,6 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
     private companion object {
         const val Q_ROUTE = "com.tencent.mobileqq.qroute.QRoute"
         const val TEMPLATE_MSG_API = "com.tencent.mobileqq.aio.msg.template.ITemplateMsgApi"
-        const val TEMPLATE_VIEW_TYPE = "com.tencent.mobileqq.aio.msg.template.b"
-        const val TEMPLATE_INFO = "com.tencent.mobileqq.aio.msg.template.h"
 
         /** 宿主内置图文模板的注册键：`com.tencent.tuwen.lua;news`。 */
         const val TEMPLATE_APP = "com.tencent.tuwen.lua"
@@ -400,7 +428,6 @@ internal class HostWebCardRenderer(private val loader: ClassLoader) {
 
         /** 宿主 AIO 链接入口（与 `jump.a` 相同）。 */
         const val ARK_API = "com.tencent.qqnt.aio.adapter.api.IAIOArkApi"
-        const val ARK_EXTRA = "com.tencent.qqnt.aio.adapter.api.b"
         const val JUMP_URL = "jumpUrl"
 
         /** tuwen 模板根节点（viewId=app，direction=vertical）的宿主 richui 视图类。 */

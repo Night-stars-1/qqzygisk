@@ -2,8 +2,11 @@ package com.qm.qqzygisk.hook.app.hooker
 
 import android.os.Looper
 import com.qm.qqzygisk.hook.app.base.BaseHooker
+import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.utils.HookSettings
+import com.qm.qqzygisk.hook.utils.HostClassScanner
+import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import io.github.nightstars1.hookbridge.intercept
 import java.lang.reflect.Method
@@ -34,10 +37,7 @@ import java.lang.reflect.Modifier
  * 作用域只对主线程生效：其它线程（含未知调度）不打开作用域，对应调用一律 fail open。
  * 开关每次 at 事件读取 [HookSettings]，运行中切换立即生效；作用域只影响自动 @。
  *
- * 三个版本的混淆签名（方法名不写死，全部按形状解析）：
- * - 9.3.50：`reply.i#f(MsgIntent)` 实例 void；`InputAtVMDelegate#f(InputAtVMDelegate, MsgIntent)` 静态 void
- * - 9.3.75：`reply.i#g(MsgIntent)` 实例 void；`InputAtVMDelegate#g(InputAtVMDelegate, MsgIntent)` 静态 void
- * - 9.3.70：`reply.i#g(MsgIntent)` 实例 void；`InputAtVMDelegate#g(InputAtVMDelegate, MsgIntent)` 静态 void
+ * 在回复包里按实例方法签名定位委托类，@ 入口则要求静态方法的首参为委托自身。
  */
 object DisableReplyAtHooker : BaseHooker() {
     override val key = "disable_reply_auto_at"
@@ -46,7 +46,7 @@ object DisableReplyAtHooker : BaseHooker() {
         "回复并引用消息时不再自动 @ 对方。引用状态保留，手动 @、@全体成员以及点击头像/昵称的 @ 不受影响。"
     override val defaultEnabled = false
 
-    private const val REPLY_DELEGATE_CLASS = "com.tencent.mobileqq.aio.input.reply.i"
+    private const val REPLY_PACKAGE = "com.tencent.mobileqq.aio.input.reply"
     private const val INPUT_AT_DELEGATE_CLASS = "com.tencent.mobileqq.aio.input.at.InputAtVMDelegate"
     private const val MSG_INTENT_CLASS = "com.tencent.mvi.base.route.MsgIntent"
     private const val QUOTE_EVENT_CLASS =
@@ -107,17 +107,20 @@ object DisableReplyAtHooker : BaseHooker() {
             "$INSERT_AT_MEMBER_SPAN_CLASS 不是 $MSG_INTENT_CLASS 的子类型"
         }
 
-        val replyDelegate = REPLY_DELEGATE_CLASS.toAppClass()
-        val replyMethods = replyDelegate.declaredMethods.filter {
-            !Modifier.isStatic(it.modifiers) &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 1 && it.parameterTypes[0] == msgIntentType
+        val replyMethod = HostTargetCache.resolve("qq-reply-intent", appClassLoader) { cache ->
+            cache.method("reply") {
+                val methods = HostClassScanner.classesInPackage(REPLY_PACKAGE).asSequence()
+                    .filter { '$' !in it && it.substringBeforeLast('.') == REPLY_PACKAGE }
+                    .mapNotNull(HostClassScanner::load)
+                    .filterNot { Modifier.isAbstract(it.modifiers) }
+                    .flatMap { runCatching { it.declaredMethods.asSequence() }.getOrDefault(emptySequence()) }
+                    .filter {
+                        !Modifier.isStatic(it.modifiers) && !it.isBridge && it.returnType == Void.TYPE &&
+                            it.parameterCount == 1 && it.parameterTypes[0] == msgIntentType
+                    }.toList()
+                methods.singleOrNull() ?: error("回复委托 void(MsgIntent) 匹配到 ${methods.size} 个方法，预期唯一")
+            }
         }
-        val replyMethod = replyMethods.singleOrNull()
-            ?: error(
-                "$REPLY_DELEGATE_CLASS 中 instance void($MSG_INTENT_CLASS) 匹配到 " +
-                    "${replyMethods.size} 个方法，预期唯一",
-            )
 
         val inputAtDelegate = INPUT_AT_DELEGATE_CLASS.toAppClass()
         val inputAtMethods = inputAtDelegate.declaredMethods.filter {

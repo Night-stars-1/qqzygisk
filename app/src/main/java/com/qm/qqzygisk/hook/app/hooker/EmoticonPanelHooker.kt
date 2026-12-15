@@ -10,20 +10,25 @@ import android.widget.Toast
 import com.highcapable.kavaref.KavaRef.Companion.asResolver
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.qm.qqzygisk.R
+import com.qm.qqzygisk.hook.app.QQMethodCode
 import com.qm.qqzygisk.hook.app.base.BaseHooker
 import com.qm.qqzygisk.hook.app.chat.ImageFolderStore
+import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import io.github.nightstars1.hookbridge.MethodCall
 import io.github.nightstars1.hookbridge.hook
-import io.github.nightstars1.hookbridge.hookAll
 import com.qm.qqzygisk.hook.parasitic.AppParasitics
 import io.github.nightstars1.hookbridge.activity.ModuleActivities
 import com.qm.qqzygisk.hook.utils.HookSettings
+import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import com.qm.qqzygisk.hook.utils.get
 import com.qm.qqzygisk.hook.utils.set
+import com.v7878.dex.immutable.MethodId
 import org.lsposed.lsparanoid.Obfuscate
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.properties.Delegates
@@ -117,6 +122,7 @@ object EmoticonPanelHooker : BaseHooker() {
         @Suppress("UNCHECKED_CAST")
         val result = method.result as? MutableList<Any>? ?: return
 
+        usageHooks.value
         filterPanelData(result)
         lastController = WeakReference(method.instance)
         lastPanelData = WeakReference(result)
@@ -219,8 +225,12 @@ object EmoticonPanelHooker : BaseHooker() {
     private fun actionDataOf(element: Any): String? =
         runCatching { element.get<String>("actionData") }.getOrNull()
 
-    private fun pathOf(element: Any): String? =
-        runCatching { element.get<String>("path") }.getOrNull()
+    // 9.3.95 将 path 移到了 BaseFavoriteEmoticonInfo，公开字段查找会沿父类解析。
+    private val favoritePath by lazy { runCatching { FavoriteEmoticonInfo.getField("path") }.getOrNull() }
+
+    private fun pathOf(element: Any): String? = runCatching {
+        favoritePath?.get(element) as? String ?: element.get<String>("path")
+    }.getOrNull()
 
     private fun notifyPanelViews(controller: Any?) {
         runCatching {
@@ -498,23 +508,57 @@ object EmoticonPanelHooker : BaseHooker() {
                     if (enabled) updateBigEmotionContentViewData(this)
                 }
             }
+    }
 
-        if (android.app.Application.getProcessName().contains(':')) return
-        runCatching {
-            FavoriteEmoticonInfo
-                .resolve()
-                .method {
-                    name = "send"
-                }
-                .hookAll {
-                    after {
-                        if (!enabled) return@after
-                        val path = instance.get<String>("path") ?: return@after
-                        recordEmoticonSendUsage(path)
-                    }
-                }
-        }.onFailure {
-            Log.warn("挂钩 FavoriteEmoticonInfo.send 失败", it)
+    // 首次创建面板时宿主上下文已经就绪。旧版直接在收藏对象上分发，新版改由 NT 面板分发。
+    private val usageHooks = lazy {
+        if (!Application.getProcessName().contains(':')) {
+            runCatching { installUsageHooks() }.onFailure { Log.warn("安装表情使用记录失败", it) }
         }
+    }
+
+    private fun installUsageHooks() {
+        val legacy = FavoriteEmoticonInfo.declaredMethods.filter {
+            it.name == "send" && !Modifier.isStatic(it.modifiers) && !it.isBridge
+        }
+        if (legacy.isNotEmpty()) {
+            legacy.forEach { method -> method.hook { after { recordUsage(instance) } } }
+            return
+        }
+        val info = "com.tencent.mobileqq.emoticonview.EmoticonInfo".toAppClass()
+        val panels = listOf(
+            "com.tencent.qqnt.aio.adapter.emoticon.NTEmoticonPanelProvider",
+            "com.tencent.qqnt.esemoticonservice.ESNTEmoticonPanelProvider",
+        )
+        for (name in panels) {
+            val panel = runCatching { name.toAppClass() }.getOrNull() ?: continue
+            runCatching {
+                val dispatch = HostTargetCache.resolve("qq-emoticon-history-${panel.simpleName}", appClassLoader) { targets ->
+                    targets.method("dispatch") { usageDispatch(panel, info) }
+                }
+                dispatch.hook { after { args[0]?.let(::recordUsage) } }
+                Log.info("表情使用记录已安装: ${panel.simpleName}.${dispatch.name}")
+            }.onFailure { Log.warn("表情使用记录未适配: $name", it) }
+        }
+    }
+
+    // 隐藏预览和发送共用 void(EmoticonInfo) 签名，仅发送分支判断收藏类型并调用表情分发。
+    private fun usageDispatch(panel: Class<*>, info: Class<*>): Method {
+        val code = QQMethodCode(panel)
+        return panel.declaredMethods.single {
+            if (Modifier.isStatic(it.modifiers) || it.returnType != Void.TYPE ||
+                it.parameterTypes.singleOrNull() != info
+            ) return@single false
+            val calls = code.references(it).filterIsInstance<MethodId>()
+            calls.any { call -> call.name == "isFavoriteEmoticonType" } &&
+                calls.any { call -> call.declaringClass.name == info.name && call.name == "send" }
+        }
+    }
+
+    private fun recordUsage(item: Any) {
+        if (!enabled || !FavoriteEmoticonInfo.isInstance(item)) return
+        val action = actionDataOf(item) ?: return
+        val path = pathOf(item) ?: return
+        recordEmoticonSendUsage(path, action)
     }
 }

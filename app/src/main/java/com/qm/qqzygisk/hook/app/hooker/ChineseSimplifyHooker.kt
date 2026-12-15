@@ -1,7 +1,6 @@
 package com.qm.qqzygisk.hook.app.hooker
 
 import android.content.SharedPreferences
-import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
@@ -9,16 +8,18 @@ import android.view.View
 import android.widget.TextView
 import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.app.base.BaseHooker
+import com.qm.qqzygisk.hook.app.chat.AioMessageMethods
 import com.qm.qqzygisk.hook.app.chat.ChatTextSimplifier
+import com.qm.qqzygisk.hook.app.chat.QQFontInfo
+import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.utils.HookSettings
+import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import io.github.nightstars1.hookbridge.hook
 import java.lang.ref.WeakReference
-import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.lang.reflect.ParameterizedType
 import java.util.WeakHashMap
 
 /** 只处理 QQ 的消息正文与引用摘要控件；不写入消息模型。 */
@@ -46,9 +47,9 @@ object ChineseSimplifyHooker : BaseHooker() {
     private val fonts = WeakHashMap<Any, FontSource>()
     private val refreshing = ThreadLocal<Boolean>()
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var infoClass: Class<*>
-    private lateinit var infoConstructor: Constructor<*>
-    private lateinit var factory: Method
+    private class Widget(val setText: Method, val setDrawable: Method?, val getText: Method)
+    private lateinit var widgets: Map<Class<*>, Widget>
+    private var fontInfo: QQFontInfo? = null
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
         if (changedKey == key) handler.post { refreshViews() }
     }
@@ -62,29 +63,27 @@ object ChineseSimplifyHooker : BaseHooker() {
     override fun initOnce() {
         val normal = "com.tencent.qqnt.aio.widget.AIOMsgTextView".toAppClass()
         val faster = runCatching { "com.tencent.qqnt.aio.widget.AIOMsgFasterTextView".toAppClass() }.getOrNull()
-        val fontType = "com.tencent.mobileqq.vas.font.a".toAppClass()
-        infoClass = "com.tencent.mobileqq.vas.font.IFontManager\$c".toAppClass()
-        val manager = "com.tencent.mobileqq.vas.font.impl.FontManagerImpl".toAppClass()
-        factory = manager.getDeclaredMethod("getFontDrawable", infoClass).apply { isAccessible = true }
-        infoConstructor = infoClass.declaredConstructors.first {
-            val p = it.parameterTypes
-            p.size >= 7 && p[0] == CharSequence::class.java && p[1] == Int::class.javaPrimitiveType &&
-                p[2] == Int::class.javaPrimitiveType && p[3] == Boolean::class.javaPrimitiveType &&
-                p[4] == String::class.java && p[5] == Long::class.javaPrimitiveType &&
-                p[6] == Long::class.javaPrimitiveType && (p.size == 7 || p.size == 9)
-        }.apply { isAccessible = true }
-        val widgets = listOfNotNull(normal, faster).map { type ->
-            Triple(
+        val content = "com.tencent.mobileqq.aio.msg.TextMsgContent".toAppClass()
+        val bind = HostTargetCache.resolve("qq-text-content", appClassLoader) { targets ->
+            targets.method("bind") {
+                AioMessageMethods.textBind(content, "com.tencent.mobileqq.aio.msg.AIOMsgItem".toAppClass())
+            }
+        }
+        val contentView = AioMessageMethods.viewGetter(content)
+        // 个性字体协议变化时仍启用普通正文与引用的转换。
+        fontInfo = runCatching {
+            QQFontInfo.resolve("com.tencent.mobileqq.vas.font.impl.FontManagerImpl".toAppClass())
+        }.onFailure { Log.warn("QQ 个性字体描述未适配", it) }.getOrNull()
+        widgets = listOfNotNull(normal, faster).associateWith { type ->
+            Widget(
                 type.getDeclaredMethod("setText", CharSequence::class.java, TextView.BufferType::class.java),
-                if (type === normal) type.getDeclaredMethod("setTextDrawable", fontType, CharSequence::class.java)
-                else type.getDeclaredMethod("setTextDrawable", fontType),
+                fontInfo?.let {
+                    runCatching { AioMessageMethods.textDrawableSetter(type, withText = type === normal) }
+                        .onFailure { Log.warn("QQ 字体控件未适配: ${type.name}", it) }.getOrNull()
+                },
                 type.getMethod("getText"),
             )
         }
-        val content = "com.tencent.mobileqq.aio.msg.TextMsgContent".toAppClass()
-        val message = "com.tencent.mobileqq.aio.msg.ao".toAppClass()
-        val bind = content.getDeclaredMethod("e", message)
-        val contentView = content.getDeclaredMethod("i").apply { isAccessible = true }
         bind.hook {
             before {
                 try {
@@ -95,7 +94,7 @@ object ChineseSimplifyHooker : BaseHooker() {
                 }
             }
         }
-        factory.hook {
+        fontInfo?.factory?.hook {
             after {
                 val drawable = result
                 val info = args.firstOrNull()
@@ -104,8 +103,8 @@ object ChineseSimplifyHooker : BaseHooker() {
                 }
             }
         }
-        widgets.forEach { (setText, setDrawable, getText) ->
-            setText.hook {
+        widgets.values.forEach { widget ->
+            widget.setText.hook {
                 before {
                     if (refreshing.get() == true) return@before
                     try {
@@ -143,14 +142,14 @@ object ChineseSimplifyHooker : BaseHooker() {
                         try {
                             val view = instance as? View ?: return@after
                             (view.getTag(R.id.chat_text_simplifier_state) as? State)?.actualText =
-                                getText.invoke(view) as? CharSequence
+                                widget.getText.invoke(view) as? CharSequence
                         } catch (_: Throwable) {
                             Log.warn("聊天消息显示状态读取失败")
                         }
                     }
                 }
             }
-            setDrawable.hook {
+            widget.setDrawable?.hook {
                 before {
                     if (refreshing.get() == true) return@before
                     try {
@@ -184,22 +183,17 @@ object ChineseSimplifyHooker : BaseHooker() {
         val component = "com.tencent.mobileqq.aio.msglist.holder.base.BaseMixContentComponent".toAppClass()
         val message = "com.tencent.mobileqq.aio.msg.AIOMsgItem".toAppClass()
         val layout = "com.tencent.qqnt.aio.widget.SelectableLinearLayout".toAppClass()
-        val wrapper = "com.tencent.fastertextview.wrapper.a".toAppClass()
         val params = arrayOf(message, layout, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
             Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
         val bind = component.declaredMethods.single {
             it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers) && it.parameterTypes.contentEquals(params)
         }
-        val widgets = component.declaredFields.single {
-            !Modifier.isStatic(it.modifiers) && it.type == List::class.java &&
-                (it.genericType as? ParameterizedType)?.actualTypeArguments?.singleOrNull() == wrapper
-        }.apply { isAccessible = true }
-        val viewOf = wrapper.getDeclaredMethod("g").apply { isAccessible = true }
+        val (slots, viewOf) = AioMessageMethods.mixedWidgets(component)
         // QQ writes the text before adding its widget to the bubble. Mark only that slot before binding.
         bind.hook {
             before {
                 runCatching {
-                    val slot = (widgets.get(instance) as List<*>).getOrNull(args[2] as Int) ?: return@before
+                    val slot = (slots.get(instance) as List<*>).getOrNull(args[2] as Int) ?: return@before
                     val view = viewOf.invoke(slot) as? View ?: return@before
                     if (view.javaClass === normal || view.javaClass === faster) stateFor(view)
                 }.onFailure { Log.warn("QQ 混合消息正文控件绑定失败", it) }
@@ -251,36 +245,20 @@ object ChineseSimplifyHooker : BaseHooker() {
 
     private fun displayDrawable(drawable: Any?): Any? {
         if (drawable == null || !enabled()) return drawable
+        val descriptor = fontInfo ?: return drawable
         val info = synchronized(fonts) { fonts[drawable]?.info?.get() }
-            ?: findFontInfo(drawable) ?: error("font descriptor unavailable")
-        val originalText = infoClass.getDeclaredMethod("k").invoke(info) as CharSequence
+            ?: findFontInfo(drawable, descriptor.type) ?: error("font descriptor unavailable")
+        val originalText = descriptor.text(info)
         val display = ChatTextSimplifier.convert(originalText)
         if (display === originalText) return drawable
-        fun value(method: String): Any? = infoClass.getDeclaredMethod(method).invoke(info)
-        val args = mutableListOf<Any?>(display, value("c"), value("d"), value("t"), value("q"), value("a"), value("l"))
-        if (infoConstructor.parameterCount == 9) {
-            args.add(0)
-            args.add(null)
-        }
-        val copy = infoConstructor.newInstance(*args.toTypedArray())
-        for (field in infoClass.declaredFields) {
-            if (Modifier.isStatic(field.modifiers) || Modifier.isFinal(field.modifiers) || field.name == "a") continue
-            field.isAccessible = true
-            val original = field.get(info)
-            val cloned = when (original) {
-                is Paint -> Paint(original)
-                is IntArray -> original.clone()
-                else -> original
-            }
-            field.set(copy, cloned)
-        }
-        val constructor = drawable.javaClass.getDeclaredConstructor(infoClass).apply { isAccessible = true }
+        val copy = descriptor.copy(info, display)
+        val constructor = drawable.javaClass.getDeclaredConstructor(descriptor.type).apply { isAccessible = true }
         return constructor.newInstance(copy)
     }
 
-    private fun findFontInfo(drawable: Any): Any? {
+    private fun findFontInfo(drawable: Any, infoClass: Class<*>): Any? {
         fun direct(owner: Any): Any? {
-            val field = owner.javaClass.declaredFields.firstOrNull { it.type == infoClass } ?: return null
+            val field = owner.javaClass.declaredFields.singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == infoClass } ?: return null
             field.isAccessible = true
             return field.get(owner)
         }
@@ -300,22 +278,16 @@ object ChineseSimplifyHooker : BaseHooker() {
         val state = view.getTag(R.id.chat_text_simplifier_state) as? State ?: return
         val original = state.original ?: return
         try {
-            val type = view.javaClass
-            val setText = type.getDeclaredMethod("setText", CharSequence::class.java, TextView.BufferType::class.java)
-            val fontType = "com.tencent.mobileqq.vas.font.a".toAppClass()
-            val setDrawable = if (type.name == "com.tencent.qqnt.aio.widget.AIOMsgTextView") {
-                type.getDeclaredMethod("setTextDrawable", fontType, CharSequence::class.java)
-            } else {
-                type.getDeclaredMethod("setTextDrawable", fontType)
-            }
+            val widget = widgets[view.javaClass] ?: return
+            val setDrawable = widget.setDrawable
             val text = displayText(original)
             val drawable = if (state.hasDrawable) displayDrawable(state.originalDrawable) else null
             refreshing.set(true)
             try {
-                setText.invoke(view, text, state.bufferType)
+                widget.setText.invoke(view, text, state.bufferType)
                 state.displayed = text
-                state.actualText = type.getMethod("getText").invoke(view) as? CharSequence
-                if (state.hasDrawable) {
+                state.actualText = widget.getText.invoke(view) as? CharSequence
+                if (state.hasDrawable && setDrawable != null) {
                     if (setDrawable.parameterCount == 2) setDrawable.invoke(view, drawable, null)
                     else setDrawable.invoke(view, drawable)
                 }

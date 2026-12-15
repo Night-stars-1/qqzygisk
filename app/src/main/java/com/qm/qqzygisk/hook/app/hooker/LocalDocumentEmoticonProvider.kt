@@ -50,15 +50,17 @@ private const val ERROR_NOTIFY_INTERVAL_MS = 5000L
 private const val FIRST_LOAD_MIN_STEP = 16
 
 /**
- * 原生发送回调只能拿到 FavoriteEmoticonInfo.path。SAF 来源在这里通过
+ * 原生面板有 QQ 自带的收藏和模块本地表情。SAF 来源在这里通过
  * [ImageSendCache.sourceFor] 还原成原始文档身份后更新历史；无法映射的缓存路径直接忽略，
  * 缓存文件绝不能变成历史里的“表情”。
  */
-internal fun recordEmoticonSendUsage(path: String) {
+internal fun recordEmoticonSendUsage(path: String, action: String) {
     val context = AppParasitics.appContext ?: return
     val entry = runCatching { ImageSendCache.sourceFor(context, File(path)) }
         .onFailure { Log.error("还原表情来源失败: $path", it) }
         .getOrNull() ?: return
+    // 只接受本模块构造时写入的“分类:原始来源”标记，避免记录 QQ 自带的收藏。
+    if (!action.endsWith(":${entry.key}")) return
     runCatching { ImageFolderStore.recordUsage(entry) }
         .onFailure { Log.error("更新表情历史失败: $path", it) }
 }

@@ -1,9 +1,11 @@
 package com.qm.qqzygisk.hook.app.hooker
 
 import com.qm.qqzygisk.hook.app.base.BaseHooker
+import com.qm.qqzygisk.hook.app.data.HostData.appClassLoader
 import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.HostClassScanner
+import com.qm.qqzygisk.hook.utils.HostTargetCache
 import com.qm.qqzygisk.hook.utils.Log
 import io.github.nightstars1.hookbridge.intercept
 import java.lang.reflect.Constructor
@@ -89,15 +91,16 @@ object AtMemberOrderHooker : BaseHooker() {
         val useCase = USE_CASE_CLASS.toAppClass()
         val infoType = MEMBER_INFO_CLASS.toAppClass()
         val roleType = ROLE_CLASS.toAppClass()
-        val names = HostClassScanner.classesInPackage(BUSINESS_PACKAGE)
-            .filter { it.startsWith("$USE_CASE_CLASS$") }
-        val constructors = names.mapNotNull { HostClassScanner.load(it) }.flatMap { type ->
-            type.declaredConstructors.filter { isSubmitConstructor(it, useCase) }
+        val constructor = HostTargetCache.resolve("qq-at-member-order", appClassLoader) { targets ->
+            targets.constructor("submit") {
+                val constructors = HostClassScanner.classesInPackage(BUSINESS_PACKAGE)
+                    .filter { it.startsWith("$USE_CASE_CLASS$") }
+                    .mapNotNull(HostClassScanner::load)
+                    .flatMap { type -> type.declaredConstructors.filter { isSubmitConstructor(it, useCase) } }
+                constructors.singleOrNull()
+                    ?: error("$USE_CASE_CLASS 的列表提交构造器匹配到 ${constructors.size} 个，预期唯一")
+            }
         }
-        val constructor = constructors.singleOrNull()
-            ?: error(
-                "$USE_CASE_CLASS 的列表提交构造器匹配到 ${constructors.size} 个，预期唯一",
-            )
         return Prepared(
             constructor = constructor,
             infoType = infoType,

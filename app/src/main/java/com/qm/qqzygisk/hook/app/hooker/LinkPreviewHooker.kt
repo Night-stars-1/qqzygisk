@@ -9,6 +9,7 @@ import android.widget.RelativeLayout
 import android.widget.TextView
 import com.qm.qqzygisk.R
 import com.qm.qqzygisk.hook.app.base.BaseHooker
+import com.qm.qqzygisk.hook.app.chat.AioMessageMethods
 import com.qm.qqzygisk.hook.app.chat.LinkPreviewCard
 import com.qm.qqzygisk.hook.app.chat.MessageLink
 import com.qm.qqzygisk.hook.app.chat.NtMsgAccess
@@ -94,11 +95,7 @@ internal object LinkPreviewHooker : BaseHooker() {
         val container = type.declaredMethods.single {
             !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType == layout
         }.apply { isAccessible = true }
-        val bindMethod = type.declaredMethods.single {
-            !Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE && it.parameterCount == 3 &&
-                it.parameterTypes[0] == Integer.TYPE && it.parameterTypes[1].name == "com.tencent.aio.data.msglist.a" &&
-                it.parameterTypes[2] == List::class.java
-        }
+        val bindMethod = AioMessageMethods.listBind(type, "com.tencent.mobileqq.aio.msg.AIOMsgItem".toAppClass())
         bindMethod.hook {
             after {
                 if (enabled()) {

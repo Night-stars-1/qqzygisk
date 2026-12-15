@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    （`TemplateMsgItem extends AIOMsgItem`），内容容器是组件懒加载的根 `ConstraintLayout`
  *    （qq1 `q2()`、qq2 `u2()`、qq3 `t2()` 返回），宿主模板引擎把渲染结果直接加进这个根。
  *
- * 两条链的绑定方法都是 `(int, com.tencent.aio.data.msglist.a, List<Object>) -> void`
+ * 两条链的绑定方法都是 `(int, AIOMsgItem 的消息基类, List<Object>) -> void`
  * （qq1 两条链都是 `L1`，qq2/qq3 都是 `P1`），因此都按签名定位，不写死混淆名；
  * 内容容器也按形状取（Ark：唯一的 `LinearLayout` 声明字段；Template：唯一的、返回 `ViewGroup`
  * 子类的无参声明方法），不假定 Template 侧是 `LinearLayout`。
@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - 只读 `AIOMsgItem` 的 `getMsgRecord` / `isSelf` / `getMsgId`，不写 `MsgRecord`、`ArkElement`、
  *    `TemplateInfo`、宿主缓存的 model 或菜单数据，不改消息类型，不发消息，不访问卡片里的链接；
  *  - 本人发送、开关关闭、结构或 AppID 不匹配一律保持宿主原卡片；
- *  - 目标卡片用 [HostWebCardRenderer]（宿主 `ITemplateMsgApi` + `template.h` + `b.m0` + 内置 news 模板）
+ *  - 目标卡片用 [HostWebCardRenderer]（宿主 `ITemplateMsgApi` 和内置 news 模板）
  *    渲染，模块不绘制自己的卡片；
  *  - 非目标/本人发送/开关关闭/宿主通路失败：移除模板视图并恢复宿主原本的子 View（可见性按替换前记录）；
  *  - 行复用（再次绑定）、宿主父容器重建、组件销毁（`onDestroy`）都释放模板视图并恢复，
@@ -128,14 +128,7 @@ internal class BiliReceivedCardBridge(
      * 一条宿主渲染链：组件类、绑定完成方法、内容容器，以及各诊断点的“只报一次”状态。
      */
     private inner class Chain(val component: Class<*>) {
-        val bind: Method = component.declaredMethods.single {
-            !Modifier.isStatic(it.modifiers) &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 3 &&
-                it.parameterTypes[0] == Integer.TYPE &&
-                it.parameterTypes[1].name == "com.tencent.aio.data.msglist.a" &&
-                it.parameterTypes[2] == List::class.java
-        }.apply { isAccessible = true }
+        val bind: Method = AioMessageMethods.listBind(component, msgItemType)
 
         val container: Container = resolveContainer(component)
 
