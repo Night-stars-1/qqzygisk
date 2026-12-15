@@ -75,6 +75,8 @@ internal class TelegramMessageStyle(
             }
         } else if (ext != null) {
             plain = first
+        } else {
+            bindMixed(content)
         }
         plain?.let { text ->
             remember(text)
@@ -83,6 +85,55 @@ internal class TelegramMessageStyle(
             originalMinHeight = text.minimumHeight
         }
         refresh()
+    }
+
+    // QQ 混排把气泡留白拆到文字的 padding 和图片的 margin 上。外层已统一留白，只保留段间距。
+    private fun bindMixed(content: LinearLayout) {
+        if (content.orientation != LinearLayout.VERTICAL || content.childCount < 2) return
+        val parts = mutableListOf<View>()
+        var hasText = false
+        var imageWidth = -1
+        for (i in 0 until content.childCount) {
+            val child = content.getChildAt(i)
+            if (child is LinkPreviewCard || child.visibility == View.GONE) continue
+            val params = child.layoutParams as? LinearLayout.LayoutParams ?: return
+            when (child.javaClass.simpleName) {
+                in textTypes -> hasText = true
+                "SelectableRoundBubbleImageView", "RoundBubbleImageView" ->
+                    imageWidth = maxOf(imageWidth, params.width.coerceAtLeast(0))
+                else -> return
+            }
+            parts += child
+        }
+        if (!hasText || imageWidth < 0) return
+
+        // 宽图按原尺寸排版，文字跟随图片宽度。小图不把长正文挤成窄列。
+        val limit = (maxBubbleWidth() - 2 * dp(SIDE_DP)).coerceAtLeast(1)
+        val textLimit = if (imageWidth in dp(180)..limit) imageWidth else limit
+        val undo = mutableListOf<() -> Unit>()
+        restoreContent = { undo.forEach { it() } }
+        parts.forEachIndexed { index, child ->
+            val original = child.layoutParams as LinearLayout.LayoutParams
+            val adjusted = LinearLayout.LayoutParams(original).apply {
+                setMargins(0, if (index == 0) 0 else dp(4), 0, 0)
+                // QQ 同时设置了 start/end，布局方向解析时会用它们覆盖左右边距。
+                if (isMarginRelative) {
+                    marginStart = 0
+                    marginEnd = 0
+                }
+            }
+            undo.add { if (child.layoutParams === adjusted) child.layoutParams = original }
+            child.layoutParams = adjusted
+            if (child.javaClass.simpleName in textTypes) {
+                remember(child)
+                child.setPadding(0, 0, 0, 0)
+                if (child is TextView && child.maxWidth > textLimit) {
+                    val oldMax = child.maxWidth
+                    undo.add { child.maxWidth = oldMax }
+                    child.maxWidth = textLimit
+                }
+            }
+        }
     }
 
     // 只匹配独立图片。引用缩略图、混排图片和文件封面沿用各自的布局。
@@ -118,8 +169,7 @@ internal class TelegramMessageStyle(
         }
         // 预览只在正文下方展开。加载前后沿用同一边距、换行宽度和末行收窄规则。
         val side = dp(SIDE_DP)
-        val screen = row.resources.displayMetrics.widthPixels
-        val widthLimit = minOf(originalMaxWidth.takeIf { it > 0 } ?: Int.MAX_VALUE, (screen * 0.69f).roundToInt() + dp(10))
+        val widthLimit = minOf(originalMaxWidth.takeIf { it > 0 } ?: Int.MAX_VALUE, maxBubbleWidth())
         val limit = (widthLimit - 2 * side).coerceAtLeast(1)
         if (text is TextView && originalMaxWidth > 0 && text.maxWidth != limit) {
             text.maxWidth = limit
@@ -147,7 +197,7 @@ internal class TelegramMessageStyle(
 
     private fun measureTextEnd(text: View, limit: Int): Int? {
         // 个性字体的字符框在绘制后才生成。不可复用上一条消息的字符位置。
-        if (text.javaClass.simpleName == "AIOMsgTextView" && NtMsgAccess.invokeNoArg(text, "I") != null) return null
+        if (text.javaClass.simpleName == "AIOMsgTextView" && AioMessageMethods.hasCustomFont(text)) return null
         val widthSpec = View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST)
         val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         text.measure(widthSpec, heightSpec)
@@ -216,6 +266,8 @@ internal class TelegramMessageStyle(
         if (this is TextView && javaClass.simpleName in textTypes) return true
         return this is ViewGroup && (0 until childCount).any { getChildAt(it).hasMessageText() }
     }
+
+    private fun maxBubbleWidth() = (row.resources.displayMetrics.widthPixels * 0.69f).roundToInt() + dp(10)
 
     private fun dp(value: Int) = (value * density).roundToInt()
 
