@@ -19,8 +19,10 @@ internal object TelegramMessageGroups {
     private val lastGroups = WeakHashMap<View, Grouping>()
     private var warned = false
 
-    // 仅记住这一行上次显示的群消息身份和两个相邻状态，不持有消息对象或视图。
-    private data class Grouping(val peer: String, val messageId: Long, val before: Boolean, val after: Boolean)
+    // 同一条消息重绑时复用分组和额外行距，不持有消息对象或视图。
+    private data class Grouping(
+        val peer: String, val messageId: Long, val before: Boolean, val after: Boolean, val extraTop: Int,
+    )
 
     fun bind(row: View, bubble: View, item: Any, outgoing: Boolean, onGroup: (Boolean, Boolean) -> Unit) {
         clear(row)
@@ -43,9 +45,7 @@ internal object TelegramMessageGroups {
         val timestamp = row.getChildAt(1) as? FrameLayout ?: return
         val avatar = row.getChildAt(bubbleIndex - 2) as? FrameLayout ?: return
         val name = row.getChildAt(bubbleIndex - 1) as? FrameLayout ?: return
-        val messageId = if (!outgoing && type == NtMsgAccess.CHAT_TYPE_GROUP) {
-            NtMsgAccess.asLong(NtMsgAccess.invokeNoArg(item, "getMsgId")) ?: 0L
-        } else 0L
+        val messageId = NtMsgAccess.asLong(NtMsgAccess.invokeNoArg(item, "getMsgId")) ?: 0L
         val state = Row(row, topTip, timestamp, avatar, name, bubble, type, record, messageId, outgoing, onGroup)
         row.setTag(R.id.qqz_telegram_group, state)
         row.addOnAttachStateChangeListener(state)
@@ -74,7 +74,7 @@ internal object TelegramMessageGroups {
                     private var remeasuring = false
 
                     override fun onPreDraw(): Boolean {
-                        // 首次进入或相邻消息发生变化时，昵称的显隐可能改变整行高度。
+                        // 首次进入或相邻消息发生变化时，昵称和收发行距可能改变整行高度。
                         // 只在这种情况下等一次重新布局，避免把错误的列表位置画到屏幕上。
                         val resized = batch.apply()
                         if (resized && !remeasuring) {
@@ -147,7 +147,9 @@ internal object TelegramMessageGroups {
                 if (!before) first = i
                 val after = current != null && current.joins(views.getOrNull(i + 1)?.state())
                 if (current != null) {
-                    if (current.applyGroup(before, after, views[first].state())) resized = true
+                    // 上一行刚滚出屏幕时保留已知行距，避免列表在滚动中重新定位。
+                    val gap = if (i == 0) current.extraTop else current.gapAfter(views[i - 1].state())
+                    if (current.applyGroup(before, after, gap, views[first].state())) resized = true
                     if (!after) {
                         // 下一行已出现时以实际分组为准。仅因滚出屏幕丢失组尾时，保留已知的贴底间距。
                         if (i < views.lastIndex) current.continuationGap = null
@@ -203,6 +205,8 @@ internal object TelegramMessageGroups {
         private val showName = group && !outgoing && originalName == View.VISIBLE
         private var previous: Boolean? = null
         private var following = false
+        var extraTop = 0
+            private set
         private var groupTop = 0
         var continuationGap: Float? = null
         private val avatarEnd get() = originalOffset + maxOf(avatar.bottom, bubble.bottom)
@@ -212,35 +216,59 @@ internal object TelegramMessageGroups {
             get() = NtMsgAccess.asInt(NtMsgAccess.invokeNoArg(row.layoutParams, "getViewLayoutPosition")) ?: -1
 
         fun joins(next: Row?): Boolean {
-            if (next == null || type != next.type || outgoing != next.outgoing ||
-                time <= 0L || next.time - time !in 0L..300L || next.divider
+            if (next == null || outgoing != next.outgoing ||
+                time <= 0L || next.time - time !in 0L..300L
             ) return false
+            if (!outgoing && (sender == null || sender != next.sender)) return false
+            return adjacent(next)
+        }
+
+        private fun adjacent(next: Row): Boolean {
+            if (type != next.type || next.divider) return false
             // 设备会话从本地恢复时可能缺少账号字段。同一列表里，发出的消息都来自自己。
             if (NtMsgAccess.isSupportedChat(type) && (peer == null || peer != next.peer)) return false
-            if (!outgoing && (sender == null || sender != next.sender)) return false
             // QQ 恢复聊天时 Adapter 可能尚未就绪，按当前屏幕的布局位置判断相邻关系。
             val current = position
             val other = next.position
             if (current >= 0 && other >= 0) return abs(other - current) == 1
             return row.isLaidOut && next.row.isLaidOut && row.height > 0 && next.row.height > 0 &&
-                row.bottom == next.row.top
+                row.bottom + next.extraTop == next.row.top
+        }
+
+        // 只在收发方向切换处补足留白。群昵称、短消息下方和宿主已有的边距都计入。
+        fun gapAfter(above: Row?): Int {
+            if (above == null || above.outgoing == outgoing || !above.adjacent(this)) return 0
+            val leading = if (showName) minOf(name.top, bubble.top) else bubble.top
+            val trailing = (above.row.height - above.bubble.bottom).coerceAtLeast(0)
+            val margins = (row.top - above.row.bottom - extraTop).coerceAtLeast(0)
+            val minimum = (10f * row.resources.displayMetrics.density).roundToInt()
+            return (minimum - leading - trailing - margins).coerceAtLeast(0)
+        }
+
+        private fun spaceAbove(gap: Int) {
+            if (gap == extraTop) return
+            val params = row.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+            params.topMargin += gap - extraTop
+            extraTop = gap
+            row.requestLayout()
         }
 
         fun prepare() {
             // QQ 入场动画后会重复绑定可见行。首轮测量就使用同一消息的已知分组。
             val last = lastGroups.remove(row)?.takeIf { it.peer == peer && it.messageId == messageId }
-            applyGroup(last?.before == true, last?.after == true)
+            applyGroup(last?.before == true, last?.after == true, last?.extraTop ?: 0)
         }
 
-        fun applyGroup(before: Boolean, after: Boolean, first: Row? = null): Boolean {
+        fun applyGroup(before: Boolean, after: Boolean, gap: Int, first: Row? = null): Boolean {
             // 首行可能已被回收，即使末行的相邻关系没变，也要更新组顶相对末行的位置。
             groupTop = if (first != null) first.row.top - row.top + first.avatar.top else avatar.top
-            if (previous == before && following == after) return false
-            val resized = (showName && previous != before) || (showAvatar && following != after)
+            if (previous == before && following == after && extraTop == gap) return false
+            val resized = (showName && previous != before) || (showAvatar && following != after) || extraTop != gap
             previous = before
             following = after
-            if (messageId != 0L && peer != null && (before || after)) {
-                lastGroups[row] = Grouping(peer, messageId, before, after)
+            spaceAbove(gap)
+            if (messageId != 0L && peer != null && (before || after || extraTop > 0)) {
+                lastGroups[row] = Grouping(peer, messageId, before, after, extraTop)
             } else {
                 lastGroups.remove(row)
             }
@@ -312,6 +340,7 @@ internal object TelegramMessageGroups {
 
         fun restore() {
             clearOverflow()
+            spaceAbove(0)
             avatar.visibility = originalAvatar
             avatar.translationY = originalOffset
             if (originalAvatar != View.GONE) sizeAvatar(originalWidth, originalHeight)
