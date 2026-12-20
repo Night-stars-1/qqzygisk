@@ -1,3 +1,22 @@
+# qqhook v1.44-rc.1
+
+本次预览版修复了 QQ 从后台恢复、同步离线消息时，防撤回可能过早提示“本机未找到原消息”的问题。
+
+## 修复
+
+- 原消息和撤回通知一同到达时，模块会先让 QQ 处理同步消息。首次查询结果为空时，模块会在 1.5 秒后再查一次，期间不会提前显示“本机未找到原消息”。
+- 补查找到原消息后，撤回提示会显示“已保留”，可点击跳转到原消息。如果 QQ 没有收到消息正文，模块仍无法恢复内容。
+
+## 下载
+
+预览版需手动安装，稳定版更新通道仍提供 [v1.43](https://github.com/Night-stars-1/qqzygisk/releases/tag/v1.43)。
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.44-rc.1/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.43 到 v1.44-rc.1 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.43...v1.44-rc.1)
+
 # qqhook v1.43
 
 现在可以让 QQ 聊天消息旁只显示普通头像。使用 Telegram 风格时，你和对方交替发送的消息也更容易区分。
