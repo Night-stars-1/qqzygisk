@@ -49,6 +49,58 @@ class RevokeSyncFlowTest {
     }
 
     @Test
+    fun `offline sync waits for the original before writing a missing tip or marking it retained`() {
+        val node = number(3, 123456) + bytes(6, recall(other, 123456, 41)) + bytes(6, recall(other, 123456, 42)) +
+            bytes(6, recall(other, 123456, 43))
+        val filtered = RevokePushParser.filter(RevokePushParser.CMD_INFO_SYNC_PUSH, bytes(7, bytes(3, node)), self)!!
+        val pending = filtered.recalls.map { it.fingerprint to it.messageSeqs.single() }
+        val group = NtMsgAccess.CHAT_TYPE_GROUP
+        val visible = mutableSetOf(43L)
+        val deferred = mutableListOf<Pair<String, Long?>>()
+        val tips = mutableListOf<Pair<Long?, RevokeMessageLookup.Status>>()
+        val retained = mutableListOf<Long>()
+        val handled = mutableListOf<Long?>()
+        var sameAccount = true
+        fun deliver(batch: List<Pair<String, Long?>>, first: Boolean) = RevokeTip.processCandidate(
+            pending = batch,
+            chatType = group,
+            sameAccount = { sameAccount },
+            lookup = { seq ->
+                if (seq in visible) RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, group, 1)
+                else RevokeMessageLookup.Match(RevokeMessageLookup.Status.MISSING, returned = 0)
+            },
+            insert = { _, _, seq, status ->
+                tips.add(seq to status)
+                RevokeTip.Outcome.ACCEPTED
+            },
+            mark = { _, seq -> retained.add(seq) },
+            handled = { handled.add(it) },
+            deferEmpty = if (first) ({ deferred.add(it) }) else null,
+        )
+
+        deliver(pending, true)
+        assertEquals(listOf(43L), handled)
+        assertEquals(listOf(43L), retained)
+        assertEquals(listOf(43L to RevokeMessageLookup.Status.PRESENT), tips)
+        visible.add(41L)
+        sameAccount = false
+        assertFalse(deliver(deferred, false))
+        assertEquals(listOf(43L), handled)
+        sameAccount = true
+        deliver(deferred, false)
+        assertEquals(listOf(43L, 41L, 42L), handled)
+        assertEquals(listOf(43L, 41L), retained)
+        assertEquals(
+            listOf(
+                43L to RevokeMessageLookup.Status.PRESENT,
+                41L to RevokeMessageLookup.Status.PRESENT,
+                42L to RevokeMessageLookup.Status.MISSING,
+            ),
+            tips,
+        )
+    }
+
+    @Test
     fun `unknown self uid intercepts every recall including own`() {
         val ownRecall = recall(self, 123456, 43)
         val filtered = RevokePushParser.filter(RevokePushParser.CMD_MSG_PUSH, bytes(1, ownRecall), "")!!

@@ -50,11 +50,12 @@ internal object RevokeTip {
 
     private const val SEEN_LIMIT = 256
     private const val RESULT_TIMEOUT_MS = 2_000L
+    private const val SYNC_RECHECK_DELAY_MS = 1_500L
     private const val KERNEL_SERVICE_RETRY_ATTEMPTS = 3
     private const val KERNEL_SERVICE_RETRY_DELAY_MS = 400L
 
     private val worker =
-        Executors.newSingleThreadExecutor { runnable ->
+        Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "qh-tip").apply { isDaemon = true }
         }
     private val seen =
@@ -94,19 +95,19 @@ internal object RevokeTip {
             if (seqs.isEmpty()) listOf(recall.fingerprint to null) else seqs.map { seq -> "${recall.fingerprint}:$seq" to seq }
         val pending = tips.filter { (key, _) -> seen.add(key) }
         if (pending.isEmpty()) return
-        worker.execute {
-            val resolvedAccount = awaitReadyAccountAndService(accountUin)
+        fun deliver(account: String, batch: List<Pair<String, Long?>>, recheck: Boolean) {
+            val resolvedAccount = awaitReadyAccountAndService(account)
             if (resolvedAccount == null) {
-                evictSeen(pending)
+                evictSeen(batch)
                 Log.warn("防撤回提示跳过: 账号或 IKernelMsgService 不可用")
-                return@execute
+                return
             }
             val context = AppParasitics.appContext
             fun historyKey(seq: Long?) = RevokeTipHistory.key(resolvedAccount, chatType, peer, seq, recall.fingerprint)
-            val fresh = pending.filterNot { (_, seq) -> RevokeTipHistory.contains(context, historyKey(seq)) }
+            val fresh = batch.filterNot { (_, seq) -> RevokeTipHistory.contains(context, historyKey(seq)) }
             if (fresh.isEmpty()) {
                 Log.info("防撤回提示跳过: 该撤回此前已提示")
-                return@execute
+                return
             }
             val operatorUid = recall.operatorUid
             val operator =
@@ -123,7 +124,7 @@ internal object RevokeTip {
                 sameAccount = { sameAccount(resolvedAccount) },
                 lookup = { seq ->
                     RevokeMessageLookup.lookup(resolvedAccount, chatType, peer, seq).also {
-                        Log.debug("防撤回原消息查询: chat=$chatType status=${it.status} found=${it.chatType} returned=${it.returned}")
+                        Log.debug("防撤回原消息查询: chat=$chatType status=${it.status} found=${it.chatType} returned=${it.returned} recheck=$recheck")
                     }
                 },
                 insert = { key, chat, seq, status ->
@@ -144,10 +145,20 @@ internal object RevokeTip {
                     chats.any { RecalledMessages.contains(RecalledMessageKey(resolvedAccount, it, peer, seq)) }
                 },
                 onlyIfLocalPresent = onlyIfLocalPresent,
+                // 内核返回时同步写库可能还未完成。只补查一次，不阻塞后续撤回提示，
+                // 并用首次确认的账号重新校验会话及跨通道去重记录。
+                deferEmpty = if (recheck || onlyIfLocalPresent) null else { candidate ->
+                    worker.schedule(
+                        { deliver(resolvedAccount, listOf(candidate), true) },
+                        SYNC_RECHECK_DELAY_MS,
+                        TimeUnit.MILLISECONDS,
+                    )
+                },
             )
             // 插入失败时允许同一撤回经另一路径（在线推送 / 离线同步）再次尝试。
-            if (!resolved && !onlyIfLocalPresent) evictSeen(pending)
+            if (!resolved && !onlyIfLocalPresent) evictSeen(fresh)
         }
+        worker.execute { deliver(accountUin, pending, false) }
     }
 
     private fun evictSeen(pending: List<Pair<String, Long?>>) {
@@ -210,6 +221,7 @@ internal object RevokeTip {
      * 私聊撤回通知不区分好友私聊与群临时会话，按 [chatType] 查到的原消息可能在临时会话里。
      * 找不到原消息时仍按 [chatType] 插提示。
      * 每条成功插入、或此前已标记无需再插的撤回都交给 [handled]，用于跨重启去重。
+     * 交给 [deferEmpty] 的空结果仍在处理中，不提前插提示、标记或写入历史。
      */
     internal fun processCandidate(
         pending: List<Pair<String, Long?>>,
@@ -221,9 +233,11 @@ internal object RevokeTip {
         handled: (Long?) -> Unit = {},
         alreadyRecorded: (Long) -> Boolean = { false },
         onlyIfLocalPresent: Boolean = false,
+        deferEmpty: ((Pair<String, Long?>) -> Unit)? = null,
     ): Boolean {
         var resolved = false
-        for ((key, seq) in pending) {
+        for (candidate in pending) {
+            val (key, seq) = candidate
             if (!sameAccount()) return resolved
             if (seq != null && seq > 0 && alreadyRecorded(seq)) {
                 handled(seq)
@@ -234,6 +248,11 @@ internal object RevokeTip {
             if (!sameAccount()) return resolved
             val status = match.status
             if (onlyIfLocalPresent && status != RevokeMessageLookup.Status.PRESENT) {
+                continue
+            }
+            if (deferEmpty != null && status == RevokeMessageLookup.Status.MISSING && match.returned == 0) {
+                deferEmpty(candidate)
+                resolved = true
                 continue
             }
             val present = status == RevokeMessageLookup.Status.PRESENT

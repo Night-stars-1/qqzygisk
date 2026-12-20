@@ -10,6 +10,7 @@ import com.qm.qqzygisk.hook.app.data.HostData.toAppClass
 import com.qm.qqzygisk.hook.utils.HookSettings
 import com.qm.qqzygisk.hook.utils.Log
 import io.github.nightstars1.hookbridge.hook
+import io.github.nightstars1.hookbridge.intercept
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 
@@ -80,11 +81,32 @@ object AntiRevokeHooker : BaseHooker() {
         init.hook {
             before { captureSelfUid(args[1], selfUidField) }
         }
-        push.hook {
-            before { onPush(this.args) { result = null } }
+        // 同步包里可能同时有原消息和撤回。先把过滤后的包交给 QQ，再排队查询原消息。
+        push.intercept { chain ->
+            val cmd = chain.arg(1) as? String ?: return@intercept chain.proceed()
+            if (cmd !in RevokePushParser.PUSH_COMMANDS || !enabled()) return@intercept chain.proceed()
+            val pb = chain.arg(2) as? ByteArray ?: return@intercept chain.proceed()
+            val filtered = RevokePushParser.filter(cmd, pb, selfUid) ?: return@intercept chain.proceed()
+            val account = runCatching { NtMsgAccess.selfUin() }.getOrDefault("")
+            // 无需 ACK 的单条撤回可直接丢弃，其余消息及 ACK 仍需送达。
+            val result = if (filtered.payload.isEmpty()) null else {
+                chain.proceed(arrayOf(chain.arg(0), cmd, filtered.payload, chain.arg(3)))
+            }
+            onFiltered(account, cmd, filtered.recalls)
+            result
         }
-        reply.hook {
-            before { onReply(this.args, pbBufferField) }
+        reply.intercept { chain ->
+            val cmd = chain.arg(2) as? String ?: return@intercept chain.proceed()
+            if (cmd !in RevokePushParser.SSO_REPLY_COMMANDS || !enabled()) return@intercept chain.proceed()
+            val rsp = chain.arg(5) ?: return@intercept chain.proceed()
+            val pb = pbBufferField.get(rsp) as? ByteArray ?: return@intercept chain.proceed()
+            val filtered = RevokePushParser.filter(cmd, pb, selfUid) ?: return@intercept chain.proceed()
+            val account = runCatching { NtMsgAccess.selfUin() }.getOrDefault("")
+            // 回包必须送达：请求方在等这条回复，空载荷也是合法结果。
+            pbBufferField.set(rsp, filtered.payload)
+            val result = chain.proceed()
+            onFiltered(account, cmd, filtered.recalls)
+            result
         }
         hookedProxy = proxy
         Log.info("防撤回已挂钩 ${proxy.simpleName}: native_init / native_onMsfPush / native_onSendSSOReply")
@@ -102,45 +124,14 @@ object AntiRevokeHooker : BaseHooker() {
         }
     }
 
-    /**
-     * native_onMsfPush(long nativeRef, String cmd, byte[] pb, PushExtraInfo extra)。
-     * 剔除后为空的推送不再交给内核（[drop]），与内核收到空推送的结果相同但不触发解析。
-     */
-    private inline fun onPush(args: Array<Any?>, drop: () -> Unit) {
-        try {
-            val cmd = args[1] as? String ?: return
-            if (cmd !in RevokePushParser.PUSH_COMMANDS || !enabled()) return
-            val pb = args[2] as? ByteArray ?: return
-            val filtered = RevokePushParser.filter(cmd, pb, selfUid) ?: return
-            if (filtered.payload.isEmpty()) drop() else args[2] = filtered.payload
-            onFiltered(cmd, filtered.recalls)
-        } catch (th: Throwable) {
-            Log.warn("防撤回处理推送失败", th)
-        }
-    }
-
-    /** native_onSendSSOReply(long nativeRef, long seq, String cmd, int, String, MsfRspInfo rsp) */
-    private fun onReply(args: Array<Any?>, pbBufferField: Field) {
-        try {
-            val cmd = args[2] as? String ?: return
-            if (cmd !in RevokePushParser.SSO_REPLY_COMMANDS || !enabled()) return
-            val rsp = args[5] ?: return
-            val pb = pbBufferField.get(rsp) as? ByteArray ?: return
-            val filtered = RevokePushParser.filter(cmd, pb, selfUid) ?: return
-            // 回包必须送达：请求方在等这条回复，空载荷就是“没有消息”的合法回包。
-            pbBufferField.set(rsp, filtered.payload)
-            onFiltered(cmd, filtered.recalls)
-        } catch (th: Throwable) {
-            Log.warn("防撤回处理回包失败", th)
-        }
-    }
-
-    private fun onFiltered(cmd: String, recalls: List<RevokePushParser.RecallPush>) {
+    private fun onFiltered(accountUin: String, cmd: String, recalls: List<RevokePushParser.RecallPush>) {
         Log.info("防撤回剔除 ${recalls.size} 条撤回: ${cmd.substringAfterLast('.')}")
-        // 账号在收到撤回时读取：提示线程可能晚于切号执行，标记必须记在收到撤回的账号下。
-        val accountUin = runCatching { NtMsgAccess.selfUin() }.getOrDefault("")
         val onlyIfLocalPresent = cmd in RevokePushParser.ROAM_PULL_COMMANDS
-        recalls.forEach { RevokeTip.show(accountUin, it, onlyIfLocalPresent) }
+        // 即使提示排队失败，也不能让拦截器回退执行已丢弃的单条撤回。
+        recalls.forEach { recall ->
+            runCatching { RevokeTip.show(accountUin, recall, onlyIfLocalPresent) }
+                .onFailure { Log.warn("防撤回提示排队失败", it) }
+        }
     }
 
     private fun Class<*>.method(name: String, matches: (Array<Class<*>>) -> Boolean): Method =
