@@ -1,3 +1,23 @@
+# qqhook v1.44-rc.2
+
+本次预览版修复了 QQ 从后台恢复后可能漏掉撤回提示的问题，并修正了 Telegram 风格下的撤回描边和「+1」按钮位置。
+
+## 修复
+
+- 后台漫游首次未查到原消息时，后续同步仍可补上撤回提示和标记。同一批撤回中，某一条提示插入失败不再影响后续消息。若 QQ 从未收到正文，模块仍无法恢复内容。
+- Telegram 风格下，已保留的撤回消息重新显示红色描边。描边贴合气泡尾巴，连续消息合并时跟随圆角变化。
+- Telegram 风格下，「+1」按钮随气泡高度变化保持垂直居中，收到的消息在右侧显示按钮，发出的消息在左侧显示。
+
+## 下载
+
+预览版需手动安装，稳定版更新通道仍提供 [v1.43](https://github.com/Night-stars-1/qqzygisk/releases/tag/v1.43)。
+
+| 平台 | 安装包 | 架构 |
+| --- | --- | --- |
+| Android 9 及以上（Zygisk 模块） | [qqhook.zip](https://github.com/Night-stars-1/qqzygisk/releases/download/v1.44-rc.2/qqhook.zip) | arm64-v8a、armeabi-v7a |
+
+[查看 v1.44-rc.1 到 v1.44-rc.2 的完整变更](https://github.com/Night-stars-1/qqzygisk/compare/v1.44-rc.1...v1.44-rc.2)
+
 # qqhook v1.44-rc.1
 
 本次预览版修复了 QQ 从后台恢复、同步离线消息时，防撤回可能过早提示“本机未找到原消息”的问题。
