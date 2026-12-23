@@ -101,6 +101,70 @@ class RevokeSyncFlowTest {
     }
 
     @Test
+    fun `roam miss does not consume the same recall on background sync and online replay`() {
+        val recall = c2cRecall(fromUid = other, toUid = self, seq = 302)
+        val node = bytes(2, other.toByteArray()) + bytes(8, recall)
+        val handled = mutableSetOf<Long?>()
+        val tips = mutableListOf<Long?>()
+        val kept = mutableListOf<Long>()
+        var local = false
+        fun receive(cmd: String, packet: ByteArray) {
+            val push = RevokePushParser.filter(cmd, packet, self)!!.recalls.single()
+            RevokeTip.processCandidate(
+                pending = RevokeTip.pending(push) { it in handled },
+                chatType = push.chatType,
+                sameAccount = { true },
+                lookup = {
+                    if (local) RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, push.chatType, 1)
+                    else RevokeMessageLookup.Match(RevokeMessageLookup.Status.MISSING, returned = 0)
+                },
+                insert = { _, _, seq, status ->
+                    assertEquals(RevokeMessageLookup.Status.PRESENT, status)
+                    tips.add(seq)
+                    RevokeTip.Outcome.ACCEPTED
+                },
+                mark = { _, seq -> kept.add(seq) },
+                handled = { handled.add(it) },
+                onlyIfLocalPresent = cmd in RevokePushParser.ROAM_PULL_COMMANDS,
+            )
+        }
+        receive(RevokePushParser.CMD_SSO_GET_C2C_MSG, bytes(4, other.toByteArray()) + bytes(7, recall))
+        assertTrue(tips.isEmpty())
+        local = true
+        receive(RevokePushParser.CMD_INFO_SYNC_PUSH, bytes(8, bytes(4, node)))
+        assertEquals(listOf(302L), tips)
+        assertEquals(listOf(302L), kept)
+        receive(RevokePushParser.CMD_MSG_PUSH, bytes(1, recall))
+        assertEquals(listOf(302L), tips)
+        assertEquals(listOf(302L), kept)
+    }
+
+    @Test
+    fun `failed first tip does not lose the rest of a batch or duplicate them on replay`() {
+        val group = NtMsgAccess.CHAT_TYPE_GROUP
+        val push = RevokePushParser.RecallPush(RevokePushParser.Kind.GROUP, other, "123456", listOf(41L, 42L), "batch")
+        val handled = mutableSetOf<Long?>()
+        val retained = mutableListOf<Long>()
+        val attempts = mutableListOf<Long?>()
+        repeat(2) { pass ->
+            RevokeTip.processCandidate(
+                pending = RevokeTip.pending(push) { it in handled },
+                chatType = group,
+                sameAccount = { true },
+                lookup = { RevokeMessageLookup.Match(RevokeMessageLookup.Status.PRESENT, group, 1) },
+                insert = { _, _, seq, _ ->
+                    attempts.add(seq)
+                    if (pass == 0 && seq == 41L) RevokeTip.Outcome.FAILED else RevokeTip.Outcome.ACCEPTED
+                },
+                mark = { _, seq -> retained.add(seq) },
+                handled = { handled.add(it) },
+            )
+        }
+        assertEquals(listOf(41L, 42L, 41L), attempts)
+        assertEquals(listOf(42L, 41L), retained)
+    }
+
+    @Test
     fun `unknown self uid intercepts every recall including own`() {
         val ownRecall = recall(self, 123456, 43)
         val filtered = RevokePushParser.filter(RevokePushParser.CMD_MSG_PUSH, bytes(1, ownRecall), "")!!
