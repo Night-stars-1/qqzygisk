@@ -146,6 +146,44 @@ class RecalledBubbleBorderFlowTest {
                 assertEquals(bodyPadding, listOf(scene.body.paddingLeft, scene.body.paddingTop, scene.body.paddingRight, scene.body.paddingBottom))
                 assertEquals(3, scene.content.childCount)
             }
+
+            // The same row switches to a Telegram bubble with a nested decoration and an outer skin.
+            val telegram = main {
+                val skin = TelegramBubbleDrawable(3f, false, QQBubbleColors.RECEIVED, "12:34", false)
+                scene.content.background = skin
+                scene.wrapper.setBackgroundColor(0xFF1A1B1C.toInt())
+                scene.body.setTextColor(Color.BLACK)
+                RecalledBadge.bind(scene.stage, scene.wrapper, key, true)
+                skin
+            }
+            snapshot().also {
+                val red = redBounds(it)
+                assertTrue("Left tail should be outlined: $red", red.left in 149..154)
+                assertBounds(Rect(red.left, 94, 463, 260), red, 1)
+                assertFalse("No inner stroke at tail joint", isRed(it.getPixel(167, 249)))
+                proof(it, "recalled-border-telegram.png")
+                it.recycle()
+            }
+            main { telegram.joined(true, true) }
+            snapshot().also {
+                assertBounds(Rect(164, 94, 463, 260), redBounds(it), 1)
+                assertTrue("Joined top corner must follow the smaller radius", isRed(it.getPixel(170, 99)))
+                proof(it, "recalled-border-telegram-joined.png")
+                it.recycle()
+            }
+            main {
+                scene.body.setTextColor(Color.WHITE)
+                scene.content.background = TelegramBubbleDrawable(3f, true, QQBubbleColors.SENT, "12:35", true)
+            }
+            snapshot().also {
+                val red = redBounds(it)
+                assertTrue("Right tail should be outlined: $red", red.right in 473..478)
+                assertBounds(Rect(164, 94, red.right, 260), red, 1)
+                proof(it, "recalled-border-telegram-sent.png")
+                it.recycle()
+            }
+            main { RecalledBadge.bind(scene.stage, scene.wrapper, key.copy(msgSeq = key.msgSeq + 1), false) }
+            snapshot().also { assertTrue("Recycled row must lose the border", redBounds(it).isEmpty); it.recycle() }
         } finally {
             main { RecalledBadge.clear(scene.stage); RecalledBadge.clear(scene.gray); activity.finish() }
         }

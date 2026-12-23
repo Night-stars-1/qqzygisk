@@ -35,6 +35,13 @@ internal class TelegramBubbleDrawable(
         strokeJoin = Paint.Join.ROUND
     }
     private val shape = Path()
+    // 只为需要描边的消息合并气泡和尾巴，避免沿两个填充区域的重叠处画出内缝。
+    private var perimeter: Path? = null
+    val borderPath: Path
+        get() = perimeter ?: Path().also {
+            if (after || !it.op(shape, Path.Op.UNION)) it.set(shape)
+            perimeter = it
+        }
     private val tick = Path()
     private val face = RectF()
     private var before = false
@@ -55,10 +62,11 @@ internal class TelegramBubbleDrawable(
     }
 
     override fun onBoundsChange(bounds: Rect) {
+        perimeter = null
         shape.rewind()
         tick.rewind()
-        if (bounds.isEmpty) return
         face.set(bounds)
+        if (bounds.isEmpty) return
         face.inset(5f * density, verticalInset)
         val r = 15f * density
         val small = 5f * density
@@ -104,8 +112,12 @@ internal class TelegramBubbleDrawable(
     }
 
     override fun getOutline(outline: Outline) {
-        if (!face.isEmpty) outline.setRoundRect(face.left.toInt(), face.top.toInt(),
-            face.right.toInt(), face.bottom.toInt(), 13 * density)
+        if (face.isEmpty) {
+            outline.setEmpty()
+            return
+        }
+        outline.setRoundRect(face.left.toInt(), face.top.toInt(), face.right.toInt(), face.bottom.toInt(), 13 * density)
+        outline.alpha = fill.alpha / 255f
     }
 
     override fun setAlpha(alpha: Int) {

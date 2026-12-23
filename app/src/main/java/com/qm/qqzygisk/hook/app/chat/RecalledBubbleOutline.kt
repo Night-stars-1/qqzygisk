@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -30,6 +31,7 @@ internal class RecalledBubbleOutline {
     private var unresolvedArea = 0f
     private var drawnTarget: View? = null
     private var drawnDrawable: Drawable? = null
+    private var drawnPath: Path? = null
     private var drawnWidth = 0
     private var drawnHeight = 0
     private var drawnRadius = 0f
@@ -42,6 +44,7 @@ internal class RecalledBubbleOutline {
         invalidate()
         drawnTarget = null
         drawnDrawable = null
+        drawnPath = null
         if (bubble == null) ninePatchOutline.clear()
     }
 
@@ -64,6 +67,7 @@ internal class RecalledBubbleOutline {
             else {
                 val view = target ?: return drawnTarget != null
                 view !== drawnTarget || targetDrawable !== drawnDrawable ||
+                    (targetDrawable as? TelegramBubbleDrawable)?.borderPath !== drawnPath ||
                     view.width != drawnWidth || view.height != drawnHeight ||
                     outlineRect != drawnRect || outline.radius != drawnRadius || transform != drawnTransform
             }
@@ -76,23 +80,35 @@ internal class RecalledBubbleOutline {
         val host = bubble ?: return
         drawnTarget = null
         drawnDrawable = null
+        drawnPath = null
         try {
             if (!resolve(host)) return
-            val halfStroke = paint.strokeWidth / 2f
-            drawRect.set(outlineRect)
-            drawRect.inset(halfStroke, halfStroke)
-            if (drawRect.isEmpty) return
-            val radius = (outline.radius - halfStroke).coerceIn(
-                0f, minOf(drawRect.width(), drawRect.height()) / 2f,
-            )
+            val path = (targetDrawable as? TelegramBubbleDrawable)?.borderPath
+            val width = paint.strokeWidth
             val save = canvas.save()
             try {
                 // Keep the background's own coordinate system, including asymmetric scale.
                 canvas.concat(transform)
-                canvas.drawRoundRect(drawRect, radius, radius, paint)
+                if (path != null) {
+                    // 连续消息的圆角和尾巴会在尺寸不变时变化。只保留描边的内半边。
+                    canvas.clipPath(path)
+                    paint.strokeWidth = width * 2f
+                    canvas.drawPath(path, paint)
+                } else {
+                    val halfStroke = width / 2f
+                    drawRect.set(outlineRect)
+                    drawRect.inset(halfStroke, halfStroke)
+                    if (drawRect.isEmpty) return
+                    val radius = (outline.radius - halfStroke).coerceIn(
+                        0f, minOf(drawRect.width(), drawRect.height()) / 2f,
+                    )
+                    canvas.drawRoundRect(drawRect, radius, radius, paint)
+                }
             } finally {
+                if (path != null) paint.strokeWidth = width
                 canvas.restoreToCount(save)
             }
+            drawnPath = path
             drawnTarget = target
             drawnDrawable = targetDrawable
             drawnWidth = target?.width ?: 0
@@ -109,7 +125,7 @@ internal class RecalledBubbleOutline {
     private fun resolve(host: View): Boolean {
         val previous = target
         if (previous == null || previous.background !== targetDrawable ||
-            !visibleWithin(previous, host) || hasOuterBackground(previous, host)
+            !visibleWithin(previous, host) || (targetDrawable !is TelegramBubbleDrawable && hasOuterBackground(previous, host))
         ) select(host)
         val view = target ?: return false
         val background = targetDrawable ?: return false
@@ -126,6 +142,7 @@ internal class RecalledBubbleOutline {
         unresolvedArea = 0f
         allBounds.setEmpty()
         scan(host, host)
+        if (targetDrawable is TelegramBubbleDrawable) return
         // A single message background must enclose the other backgrounds (badges,
         // quoted content, etc.). Disjoint backgrounds do not justify framing one at random.
         if (target == null || !primaryBounds.contains(allBounds) || unresolvedArea >= largestArea) {
@@ -139,6 +156,12 @@ internal class RecalledBubbleOutline {
         if (background != null && visibleBackground(background) && view.width > 0 && view.height > 0 &&
             mapToHost(view, host)
         ) {
+            // 模块自己的气泡就是正文边界，不让外层皮肤、引用卡片或文件图标参与面积竞争。
+            if (background is TelegramBubbleDrawable) {
+                target = view
+                targetDrawable = background
+                return
+            }
             if (readOutline(background, view.resources)) {
                 mappedRect.set(outlineRect)
                 transform.mapRect(mappedRect)
@@ -161,7 +184,10 @@ internal class RecalledBubbleOutline {
             }
         }
         if (view is ViewGroup) {
-            for (index in 0 until view.childCount) scan(view.getChildAt(index), host)
+            for (index in 0 until view.childCount) {
+                scan(view.getChildAt(index), host)
+                if (targetDrawable is TelegramBubbleDrawable) return
+            }
         }
     }
 
