@@ -4,6 +4,8 @@ import android.graphics.Rect
 import android.text.Layout
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
@@ -36,9 +38,11 @@ internal class TelegramMessageStyle(
     private var originalMinWidth = 0
     private var originalMinHeight = 0
     private var restoreContent: (() -> Unit)? = null
+    private var restoreFollow: (() -> Unit)? = null
     private var reply: TelegramReplyStyle? = null
 
     fun bind(bubble: View, item: Any) {
+        restoreFollow = centerFollowButton(bubble)
         when (item.javaClass.name) {
             "com.tencent.mobileqq.aio.msg.FileMsgItem", "com.tencent.mobileqq.aio.msg.OnlineFileMsgItem" -> {
                 val file = TelegramFileStyle(density, colors, background)
@@ -226,6 +230,8 @@ internal class TelegramMessageStyle(
     fun joined(previous: Boolean, following: Boolean) = background.joined(previous, following)
 
     fun restore() {
+        restoreFollow?.invoke()
+        restoreFollow = null
         restoreContent?.invoke()
         restoreContent = null
         reply = null
@@ -273,6 +279,38 @@ internal class TelegramMessageStyle(
 
     companion object {
         const val SIDE_DP = 15
+
+        // QQ 的 +1 是气泡旁独立的 FrameLayout，原本固定距气泡底部 16dp。
+        // 只补齐纵向约束，保留收发方向、原生点击区和后续内容展开时的自动定位。
+        fun centerFollowButton(bubble: View): (() -> Unit)? {
+            val row = bubble.parent as? ViewGroup ?: return null
+            if (bubble.id == View.NO_ID) return null
+            for (index in row.indexOfChild(bubble) + 1 until row.childCount) {
+                val slot = row.getChildAt(index) as? FrameLayout ?: continue
+                val button = slot.getChildAt(0) as? ImageView ?: continue
+                if (slot.childCount != 1 || button.contentDescription != "+1") continue
+                val params = slot.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
+                // 宿主使用自己的 ConstraintLayout 类加载器，不能强转为模块里的 LayoutParams。
+                val bottom = NtMsgAccess.findField(params.javaClass, "bottomToBottom") ?: continue
+                if (bottom.getInt(params) != bubble.id) continue
+                val top = NtMsgAccess.findField(params.javaClass, "topToTop") ?: continue
+                val oldTop = top.getInt(params)
+                val oldMargin = params.bottomMargin
+                if (oldTop == bubble.id && oldMargin == 0) return null
+                top.setInt(params, bubble.id)
+                params.bottomMargin = 0
+                slot.requestLayout()
+                return {
+                    if (slot.layoutParams === params) {
+                        top.setInt(params, oldTop)
+                        params.bottomMargin = oldMargin
+                        slot.requestLayout()
+                    }
+                }
+            }
+            return null
+        }
+
         private val containers = setOf("SelectableLinearLayout", "AIOReplyLinearLayout")
         private val textTypes = setOf("AIOMsgTextView", "SelectableFasterTextView", "SelectableTextView", "QUIBlendTextView")
         private val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
